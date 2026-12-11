@@ -101,6 +101,94 @@ async function toggleRsvp() {
 }
 
 // ----------------------------------------------------------
+// 3b. Date-submitted filter (shared by both response tables)
+// ----------------------------------------------------------
+let cachedRsvpRows      = [];   // combined table rows (legacy + party)
+let cachedPartyResponses = [];  // Guest List RSVP Responses rows
+const rsvpDateFilter = { from: null, to: null };   // local-time Date bounds; to is exclusive
+
+function startOfLocalDay(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+function dateInputValue(d) {
+  return d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '';
+}
+function parseDateInput(v) {
+  if (!v) return null;
+  const [y, m, d] = v.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+function inDateFilter(iso) {
+  if (!rsvpDateFilter.from && !rsvpDateFilter.to) return true;
+  if (!iso) return false;
+  const t = new Date(iso);
+  if (isNaN(t)) return false;
+  if (rsvpDateFilter.from && t < rsvpDateFilter.from) return false;
+  if (rsvpDateFilter.to   && t >= rsvpDateFilter.to)  return false;
+  return true;
+}
+function newestFirst(key) {
+  return (a, b) => new Date(b[key] || 0) - new Date(a[key] || 0);
+}
+function formatSubmitted(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d)) return '—';
+  return d.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+function applyDatePreset(preset) {
+  const today = startOfLocalDay(new Date());
+  if (preset === 'all')       { rsvpDateFilter.from = null; rsvpDateFilter.to = null; }
+  if (preset === 'today')     { rsvpDateFilter.from = today; rsvpDateFilter.to = addDays(today, 1); }
+  if (preset === 'yesterday') { rsvpDateFilter.from = addDays(today, -1); rsvpDateFilter.to = today; }
+  if (preset === '7')         { rsvpDateFilter.from = addDays(today, -6); rsvpDateFilter.to = addDays(today, 1); }
+  if (preset === '30')        { rsvpDateFilter.from = addDays(today, -29); rsvpDateFilter.to = addDays(today, 1); }
+  const fromEl = document.getElementById('rdfFrom'), toEl = document.getElementById('rdfTo');
+  if (fromEl) fromEl.value = dateInputValue(rsvpDateFilter.from);
+  if (toEl)   toEl.value   = rsvpDateFilter.to ? dateInputValue(addDays(rsvpDateFilter.to, -1)) : '';
+}
+
+function updateDateFilterSummary() {
+  const el = document.getElementById('rdfSummary');
+  if (!el) return;
+  const total = cachedPartyResponses.length;
+  const shown = cachedPartyResponses.filter(p => inDateFilter(p.submittedAt)).length;
+  el.textContent = (rsvpDateFilter.from || rsvpDateFilter.to)
+    ? `Showing ${shown} of ${total} guest list ${total === 1 ? 'response' : 'responses'} for the selected dates. Times are in your local time.`
+    : `Showing all ${total} guest list ${total === 1 ? 'response' : 'responses'}, newest first.`;
+}
+
+function rerenderFilteredResponses() {
+  renderPartyResponses();
+  renderRsvpTable();
+  updateDateFilterSummary();
+}
+
+function initDateFilter() {
+  const preset = document.getElementById('rdfPreset');
+  if (!preset) return;
+  const fromEl = document.getElementById('rdfFrom'), toEl = document.getElementById('rdfTo');
+  preset.addEventListener('change', () => {
+    if (preset.value !== 'custom') applyDatePreset(preset.value);
+    rerenderFilteredResponses();
+  });
+  const onCustom = () => {
+    preset.value = 'custom';
+    let from = parseDateInput(fromEl.value), toDay = parseDateInput(toEl.value);
+    if (from && toDay && toDay < from) { const t = from; from = toDay; toDay = t; }
+    rsvpDateFilter.from = from;
+    rsvpDateFilter.to   = toDay ? addDays(toDay, 1) : null;
+    rerenderFilteredResponses();
+  };
+  fromEl.addEventListener('change', onCustom);
+  toEl.addEventListener('change', onCustom);
+  document.getElementById('rdfClear').addEventListener('click', () => {
+    preset.value = 'all'; applyDatePreset('all'); rerenderFilteredResponses();
+  });
+}
+document.addEventListener('DOMContentLoaded', initDateFilter);
+
+// ----------------------------------------------------------
 // 4. Load RSVPs Table
 // ----------------------------------------------------------
 async function loadRsvps() {
@@ -156,7 +244,24 @@ async function loadRsvps() {
       };
     });
 
-    const allRows = [...legacyRows, ...partyMapped];
+    cachedRsvpRows = [...legacyRows, ...partyMapped];
+    renderRsvpTable();
+  } catch (err) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="9" style="text-align:center;color:#999;padding:2rem;">
+          Failed to load RSVPs. Please refresh.
+        </td>
+      </tr>`;
+  }
+}
+
+function renderRsvpTable() {
+  const tbody = document.getElementById('rsvpTableBody');
+  if (!tbody) return;
+  try {
+    const allRows = cachedRsvpRows.filter(r => inDateFilter(r.submitted_at)).sort(newestFirst('submitted_at'));
+    const filtered = !!(rsvpDateFilter.from || rsvpDateFilter.to);
 
     if (!allRows.length) {
       tbody.innerHTML = `
@@ -164,7 +269,7 @@ async function loadRsvps() {
           <td colspan="9">
             <div class="empty-state">
               <div class="empty-state-icon">📋</div>
-              <p>No RSVPs yet.</p>
+              <p>${filtered && cachedRsvpRows.length ? 'No RSVPs submitted in the selected dates.' : 'No RSVPs yet.'}</p>
             </div>
           </td>
         </tr>`;
@@ -180,9 +285,7 @@ async function loadRsvps() {
           ? '<span class="status-badge badge-not-attending" style="background:var(--admin-bg);color:var(--admin-muted);border:1px solid var(--admin-border);">Pending</span>'
           : '<span class="status-badge badge-not-attending">✗ Declined</span>';
 
-      const date = new Date(row.submitted_at).toLocaleDateString('en-US', {
-        year: 'numeric', month: 'short', day: 'numeric'
-      });
+      const date = formatSubmitted(row.submitted_at);
 
       const eventNames = (row.events || []).map(id => eventLabels[id] || id).join(', ');
 
@@ -263,6 +366,7 @@ async function loadSongRequests() {
     }
 
     el.innerHTML = `
+      <div class="admin-table-wrap" role="region" aria-label="Song requests" tabindex="0">
       <table class="admin-table" style="min-width:0;">
         <thead>
           <tr>
@@ -280,7 +384,8 @@ async function loadSongRequests() {
             </tr>
           `).join('')}
         </tbody>
-      </table>`;
+      </table>
+      </div>`;
   } catch {
     el.innerHTML = '<span style="color:var(--admin-muted);font-size:0.875rem;">Failed to load song requests.</span>';
   }
@@ -296,10 +401,23 @@ async function loadPartyResponses() {
   try {
     const res  = await fetch('/api/admin/guestlist/responses');
     if (!res.ok) throw new Error();
-    const data = await res.json();
+    cachedPartyResponses = await res.json();
+    renderPartyResponses();
+    updateDateFilterSummary();
+  } catch {
+    el.innerHTML = '<span style="color:var(--admin-muted);font-size:0.875rem;">Failed to load party responses.</span>';
+  }
+}
+
+function renderPartyResponses() {
+  const el = document.getElementById('partyResponsesList');
+  if (!el) return;
+  try {
+    const data = cachedPartyResponses.filter(p => inDateFilter(p.submittedAt)).sort(newestFirst('submittedAt'));
 
     if (!data.length) {
-      el.innerHTML = '<span style="color:var(--admin-muted);font-size:0.875rem;">No party RSVPs submitted yet.</span>';
+      el.innerHTML = '<span style="color:var(--admin-muted);font-size:0.875rem;">' +
+        (cachedPartyResponses.length ? 'No guest list RSVPs were submitted in the selected dates.' : 'No party RSVPs submitted yet.') + '</span>';
       return;
     }
 
@@ -331,9 +449,7 @@ async function loadPartyResponses() {
                 }
                 return line;
               }).join('<br>');
-              const date = p.submittedAt
-                ? new Date(p.submittedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
-                : '—';
+              const date = formatSubmitted(p.submittedAt);
               return '<tr>' +
                 '<td class="cell-name">' + escHtml(p.partyName) + '</td>' +
                 '<td class="cell-muted" style="font-size:0.8rem;">' + memberList + '</td>' +

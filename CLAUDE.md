@@ -51,7 +51,7 @@ JM_Wedding_Website/
 ├── wedding-party.html     REMOVED 2026-08-25 (see note below) — was bridal party + groomsmen
 ├── admin/
 │   ├── login.html
-│   ├── dashboard.html     RSVP toggle, stats, song requests, table, CSV export
+│   ├── dashboard.html     RSVP toggle, stats, song requests, date-submitted filter (Today / Yesterday / 7 / 30 days / custom range, applies to both response tables, newest first), table, CSV export
 │   ├── qr-generator.html  Single QR + bulk CSV import + printable QR sheet
 │   ├── photos.html        Photo manager: site backgrounds + gallery (Wedding Party tab removed 2026-08-25 along with the page; /api/party + /api/admin/party* still work if needed later, just no admin UI for them)
 │   ├── schedule.html      Schedule event CRUD (add/edit/delete events + RSVP flags)

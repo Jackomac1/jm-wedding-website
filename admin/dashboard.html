@@ -8,6 +8,13 @@
   <title>Dashboard — Admin</title>
   <link rel="stylesheet" href="/CSS/admin.css">
   <link href="https://fonts.googleapis.com/css2?family=Great+Vibes&display=swap" rel="stylesheet">
+  <style>
+    .rsvp-date-filter { display:flex; flex-wrap:wrap; gap:0.75rem 1rem; align-items:flex-end; }
+    .rdf-field { display:flex; flex-direction:column; gap:0.3rem; min-width:150px; }
+    .rdf-field label { font-size:0.72rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:var(--admin-muted); }
+    .rdf-field select, .rdf-field input { padding:0.45rem 0.65rem; font-size:0.88rem; border:1px solid var(--admin-border); border-radius:var(--radius-sm); background:var(--admin-bg); color:var(--admin-text); font-family:inherit; }
+    @media (max-width:560px) { .rdf-field { flex:1 1 100%; } }
+  </style>
 </head>
 <body>
 
@@ -199,6 +206,36 @@
             <div id="songRequestsList">
               <span style="color:var(--admin-muted);font-size:0.875rem;">Loading&hellip;</span>
             </div>
+          </div>
+        </section>
+
+        <!-- Filter responses by date submitted (applies to both response tables below) -->
+        <section aria-labelledby="dateFilterTitle" style="margin-bottom:1.5rem;">
+          <div class="admin-card" style="padding:1.25rem 1.5rem;">
+            <h3 id="dateFilterTitle" style="font-size:0.85rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--admin-muted);margin:0 0 0.9rem;">Filter Responses by Date Submitted</h3>
+            <div class="rsvp-date-filter">
+              <div class="rdf-field">
+                <label for="rdfPreset">Show</label>
+                <select id="rdfPreset">
+                  <option value="all">All responses</option>
+                  <option value="today">Today</option>
+                  <option value="yesterday">Yesterday</option>
+                  <option value="7">Last 7 days</option>
+                  <option value="30">Last 30 days</option>
+                  <option value="custom">Custom dates</option>
+                </select>
+              </div>
+              <div class="rdf-field">
+                <label for="rdfFrom">From</label>
+                <input type="date" id="rdfFrom">
+              </div>
+              <div class="rdf-field">
+                <label for="rdfTo">To</label>
+                <input type="date" id="rdfTo">
+              </div>
+              <button class="btn btn-secondary btn-sm" id="rdfClear" type="button">Clear</button>
+            </div>
+            <p id="rdfSummary" style="font-size:0.82rem;color:var(--admin-muted);margin:0.75rem 0 0;" aria-live="polite"></p>
           </div>
         </section>
 
