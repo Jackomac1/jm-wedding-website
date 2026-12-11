@@ -125,6 +125,7 @@ JM_Wedding_Website/
 | POST | `/api/admin/email/pending/preview` | admin | Rendered HTML for the editor preview (sample party) |
 | POST | `/api/admin/email/pending/test` | admin | Send one `[TEST]` copy (sample party) — always to majaandjack@gmail.com (`TEST_EMAIL_TO`) |
 | POST | `/api/admin/email/pending/send` | admin | Send to every party with no RSVP, a valid email and not excluded. Sequential (~0.6s apart for Resend limits); re-reads db.json before each email so a party that RSVPs mid-send is skipped, and writes only `party.rsvpReminderSentAt` / `party.noResponseSentAt` back |
+| POST | `/api/admin/email/site-password` | admin | `{password}` — website password printed in both non-responder emails; saved to `db.settings.emailSitePassword` only if it matches the `site_password` bcrypt hash (re-checked before every send; sending is blocked if it no longer matches). Empty clears it |
 | POST | `/api/admin/email/test` | admin | `{type}` (attending / declined / reminder) — one `[TEST]` copy with a sample party, always to majaandjack@gmail.com |
 | POST | `/api/admin/guestlist/emails/bulk` | admin | `{text, dryRun}` — one line per party, name, then a tab or pipe, then `email1, email2`; sets `party.email` only on parties with no RSVP; returns updated / alreadyRsvped / notFound / invalid |
 | GET/POST | `/api/admin/email/details` | admin | `db.emailDetails` — ceremony/cocktail/reception times+venues+addresses and dress code shown in the attending/reminder email's "Wedding Details" block |

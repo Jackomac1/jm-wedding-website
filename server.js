@@ -1356,6 +1356,14 @@ function getPendingTemplate(db, type) {
   };
 }
 
+// The website password shown in the non-responder emails. The real one is stored only as a
+// bcrypt hash, so the admin types it once on the Emails page; it is checked against the hash
+// when saved and again before every send, so a typo or a later password change can't go out.
+function emailSitePassword(db) {
+  const pw = (db.settings || {}).emailSitePassword || '';
+  return { pw, ok: !pw || bcrypt.compareSync(pw, db.settings.site_password) };
+}
+
 function pendingParties(db) {
   const guests = db.guestList || [];
   return (db.parties || [])
@@ -1364,7 +1372,7 @@ function pendingParties(db) {
     .sort((a, b) => a.party.name.localeCompare(b.party.name));
 }
 
-function buildPendingEmailHtml({ partyName, memberNames, tmpl, siteUrl }) {
+function buildPendingEmailHtml({ partyName, memberNames, tmpl, siteUrl, sitePassword = '' }) {
   const nameItems = memberNames.map(n => `<li style="margin-bottom:4px;">${escEmail(n)}</li>`).join('');
   const rsvpUrl = siteUrl.replace(/\/+$/, '') + '/rsvp';
   const paragraphs = String(tmpl.message || '').split(/\n{2,}/).map(p =>
@@ -1393,6 +1401,12 @@ function buildPendingEmailHtml({ partyName, memberNames, tmpl, siteUrl }) {
           <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="border-top:2px solid #A9BEDD;font-size:1px;line-height:1px;">&nbsp;</td></tr></table>
           <p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#5C1B3B;text-transform:uppercase;letter-spacing:0.12em;font-weight:bold;margin:24px 0 10px;">Your Invitation Includes</p>
           <ul style="margin:0 0 8px;padding:0 0 0 20px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1f2937;">${nameItems}</ul>` : ''}
+          ${sitePassword ? `
+          <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:24px;"><tr><td align="center" style="background:#F5E6D3;border-radius:6px;padding:16px 20px;">
+            <p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#5C1B3B;text-transform:uppercase;letter-spacing:0.12em;font-weight:bold;margin:0 0 6px;">Website Password</p>
+            <p style="font-family:Georgia,serif;font-size:20px;color:#3D6B4D;margin:0 0 6px;letter-spacing:0.04em;">${escEmail(sitePassword)}</p>
+            <p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#6b7280;margin:0;">You'll be asked for this when you open the website.</p>
+          </td></tr></table>` : ''}
           <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:28px;"><tr><td align="center">
             <a href="${escEmail(rsvpUrl)}" style="display:inline-block;background:#5C1B3B;color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:bold;text-decoration:none;padding:14px 32px;border-radius:6px;letter-spacing:0.04em;">${escEmail(tmpl.button)}</a>
           </td></tr></table>
@@ -1435,7 +1449,19 @@ app.get('/api/admin/email/pending', requireAdminAuth, (_req, res) => {
   }));
   const templates = {};
   PENDING_EMAIL_TYPES.forEach(t => { templates[t] = getPendingTemplate(db, t); });
-  res.json({ parties, templates, rsvpOpen: db.settings.rsvp_open === true });
+  const sp = emailSitePassword(db);
+  res.json({ parties, templates, rsvpOpen: db.settings.rsvp_open === true, sitePassword: sp.pw, sitePasswordOk: sp.ok });
+});
+
+app.post('/api/admin/email/site-password', requireAdminAuth, (req, res) => {
+  const pw = String((req.body || {}).password || '').trim();
+  const db = getDb();
+  if (pw && !bcrypt.compareSync(pw, db.settings.site_password)) {
+    return res.status(400).json({ error: "That isn't the current website password, so it wasn't saved. Check for typos." });
+  }
+  db.settings.emailSitePassword = pw;
+  writeDb(db);
+  res.json({ success: true, sitePassword: pw });
 });
 
 // Exclude / include a party from one of the two pending emails (only touches that one flag)
@@ -1475,7 +1501,8 @@ app.post('/api/admin/email/pending/preview', requireAdminAuth, (req, res) => {
     button:   def.button
   };
   const siteUrl = process.env.SITE_URL || 'https://www.majaandjack.ca';
-  res.json({ html: buildPendingEmailHtml({ partyName: 'The Smith Family', memberNames: ['Jane Smith', 'John Smith'], tmpl, siteUrl }) });
+  const sitePassword = emailSitePassword(getDb()).pw;
+  res.json({ html: buildPendingEmailHtml({ partyName: 'The Smith Family', memberNames: ['Jane Smith', 'John Smith'], tmpl, siteUrl, sitePassword }) });
 });
 
 // Test sends always go to the couple's own inbox, never to a guest
@@ -1493,7 +1520,7 @@ app.post('/api/admin/email/pending/test', requireAdminAuth, async (req, res) => 
       from: 'Jack & Maja <noreply@majaandjack.ca>',
       to:   String(to).trim(),
       subject: '[TEST] ' + tmpl.subject,
-      html: buildPendingEmailHtml({ partyName: 'The Smith Family', memberNames: ['Jane Smith', 'John Smith'], tmpl, siteUrl })
+      html: buildPendingEmailHtml({ partyName: 'The Smith Family', memberNames: ['Jane Smith', 'John Smith'], tmpl, siteUrl, sitePassword: emailSitePassword(db).pw })
     });
     if (result && result.error) throw new Error(result.error.message || 'Send failed');
     res.json({ success: true, to });
@@ -1540,6 +1567,8 @@ app.post('/api/admin/email/pending/send', requireAdminAuth, async (req, res) => 
   const siteUrl = process.env.SITE_URL || 'https://www.majaandjack.ca';
   const sentField = PENDING_SENT_FIELD[type];
   const exclField = PENDING_EXCLUDE_FIELD[type];
+  const sp = emailSitePassword(getDb());
+  if (!sp.ok) return res.status(400).json({ error: 'The website password saved for these emails no longer matches the real one. Update it on the Emails page before sending.' });
 
   // Snapshot of who to email right now; each one is re-checked just before sending
   const targets = pendingParties(getDb())
@@ -1559,7 +1588,7 @@ app.post('/api/admin/email/pending/send', requireAdminAuth, async (req, res) => 
         from:    'Jack & Maja <noreply@majaandjack.ca>',
         to:      emailList(party.email),
         subject: tmpl.subject,
-        html:    buildPendingEmailHtml({ partyName: party.name, memberNames: memberNamesFor(members), tmpl, siteUrl })
+        html:    buildPendingEmailHtml({ partyName: party.name, memberNames: memberNamesFor(members), tmpl, siteUrl, sitePassword: emailSitePassword(db).pw })
       });
       if (result && result.error) throw new Error(result.error.message || 'Send failed');
       sent++;

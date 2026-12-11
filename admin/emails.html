@@ -360,6 +360,15 @@
             while emails are going out, they're skipped automatically.
           </p>
 
+          <div class="tmpl-field" style="max-width:520px;">
+            <label for="p-sitePassword">Website password (shown in both emails)</label>
+            <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+              <input type="text" id="p-sitePassword" autocomplete="off" placeholder="The password guests use to open the website" style="flex:1;min-width:200px;">
+              <button class="btn btn-secondary btn-sm" id="pSitePwSaveBtn">Save Password</button>
+            </div>
+            <span id="pSitePwStatus" style="font-size:0.78rem;color:var(--admin-muted);"></span>
+          </div>
+
           <div class="tmpl-tabs" id="pendingTabs">
             <button class="tmpl-tab active" data-ptype="rsvpReminder">Reminder to RSVP</button>
             <button class="tmpl-tab" data-ptype="noResponse">No Response (taken as a no)</button>
@@ -1024,10 +1033,40 @@
         if (!res.ok) throw new Error();
         fillPendingFields();
         renderPendingTable();
+        renderSitePwStatus();
       } catch {
         document.getElementById('pendingTbody').innerHTML = '<tr><td colspan="5" style="color:var(--admin-muted);text-align:center;padding:1.5rem;">Failed to load groups.</td></tr>';
       }
     }
+
+    function renderSitePwStatus() {
+      const input = document.getElementById('p-sitePassword');
+      const st = document.getElementById('pSitePwStatus');
+      if (document.activeElement !== input) input.value = pendingData.sitePassword || '';
+      if (!pendingData.sitePassword) {
+        st.style.color = '#b7791f'; st.textContent = 'Not set: the emails will not include the website password.';
+      } else if (!pendingData.sitePasswordOk) {
+        st.style.color = '#c33'; st.textContent = "This no longer matches the website's password. Update it before sending.";
+      } else {
+        st.style.color = 'var(--admin-accent)'; st.textContent = 'Matches the website password and will appear in both emails.';
+      }
+    }
+
+    document.getElementById('pSitePwSaveBtn').addEventListener('click', async () => {
+      const password = document.getElementById('p-sitePassword').value.trim();
+      try {
+        const res = await fetch('/api/admin/email/site-password', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password })
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error);
+        pendingData.sitePassword = d.sitePassword; pendingData.sitePasswordOk = true;
+        renderSitePwStatus(); refreshPendingPreview();
+        showSuccess(password ? 'Website password saved for the emails.' : 'Website password removed from the emails.');
+      } catch (err) {
+        showError(err.message || 'Could not save the password.');
+      }
+    });
 
     document.querySelectorAll('#pendingTabs .tmpl-tab').forEach(tab => {
       tab.addEventListener('click', () => {
