@@ -5,7 +5,7 @@
 // Used by: admin/dashboard.html
 // ============================================================
 
-// Populated by loadStats() — used by loadRsvps() for the Events column
+// Populated by loadStats() — used by renderRsvpTable() for the Events column
 let eventLabels = {};
 
 // ----------------------------------------------------------
@@ -103,7 +103,7 @@ async function toggleRsvp() {
 // ----------------------------------------------------------
 // 3b. Date-submitted filter (shared by both response tables)
 // ----------------------------------------------------------
-let cachedRsvpRows      = [];   // combined table rows (legacy + party)
+let cachedRsvpRows      = [];   // RSVP Responses table rows
 let cachedPartyResponses = [];  // Guest List RSVP Responses rows
 const rsvpDateFilter = { from: null, to: null };   // local-time Date bounds; to is exclusive
 
@@ -197,7 +197,7 @@ async function loadRsvps() {
 
   tbody.innerHTML = `
     <tr>
-      <td colspan="9">
+      <td colspan="8">
         <div class="empty-state">
           <div class="empty-state-icon">⏳</div>
           <p>Loading…</p>
@@ -206,15 +206,10 @@ async function loadRsvps() {
     </tr>`;
 
   try {
-    const [legacyRes, partyRes] = await Promise.all([
-      fetch('/api/admin/rsvps'),
-      fetch('/api/admin/guestlist/responses')
-    ]);
+    const partyRes  = await fetch('/api/admin/guestlist/responses');
+    const partyRows = partyRes.ok ? await partyRes.json() : [];
 
-    const legacyRows = legacyRes.ok ? await legacyRes.json() : [];
-    const partyRows  = partyRes.ok  ? await partyRes.json()  : [];
-
-    // Map party responses into the same shape as legacy rows
+    // Map party responses into table rows
     const partyMapped = partyRows.map(p => {
       const attendingMembers = p.members.filter(m => m.rsvpStatus === 'attending');
       const declinedMembers  = p.members.filter(m => m.rsvpStatus === 'declined');
@@ -244,12 +239,12 @@ async function loadRsvps() {
       };
     });
 
-    cachedRsvpRows = [...legacyRows, ...partyMapped];
+    cachedRsvpRows = partyMapped;
     renderRsvpTable();
   } catch (err) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="9" style="text-align:center;color:#999;padding:2rem;">
+        <td colspan="8" style="text-align:center;color:#999;padding:2rem;">
           Failed to load RSVPs. Please refresh.
         </td>
       </tr>`;
@@ -266,7 +261,7 @@ function renderRsvpTable() {
     if (!allRows.length) {
       tbody.innerHTML = `
         <tr>
-          <td colspan="9">
+          <td colspan="8">
             <div class="empty-state">
               <div class="empty-state-icon">📋</div>
               <p>${filtered && cachedRsvpRows.length ? 'No RSVPs submitted in the selected dates.' : 'No RSVPs yet.'}</p>
@@ -289,9 +284,6 @@ function renderRsvpTable() {
 
       const eventNames = (row.events || []).map(id => eventLabels[id] || id).join(', ');
 
-      const actionBtn = row._isParty
-        ? ''
-        : `<button class="btn btn-danger" onclick="deleteRsvp(${row.id}, '${escHtml(row.guest_name)}')">Delete</button>`;
 
       return `
         <tr>
@@ -303,22 +295,19 @@ function renderRsvpTable() {
           <td class="cell-muted cell-wrap" title="${escHtml(row.dietary_restrictions || '')}">${escHtml(truncate(row.dietary_restrictions, 40)) || '—'}</td>
           <td class="cell-muted cell-wrap" title="${escHtml(row.message || '')}">${escHtml(truncate(row.message, 50)) || '—'}</td>
           <td class="cell-muted" style="white-space:nowrap;">${date}</td>
-          <td>${actionBtn}</td>
         </tr>`;
     }).join('');
 
   } catch (err) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="9" style="text-align:center;color:#999;padding:2rem;">
+        <td colspan="8" style="text-align:center;color:#999;padding:2rem;">
           Failed to load RSVPs. Please refresh.
         </td>
       </tr>`;
   }
 }
 
-// ----------------------------------------------------------
-// 5. Delete RSVP
 // ----------------------------------------------------------
 async function deleteRsvp(id, name) {
   if (!confirm(`Delete RSVP from "${name}"? This cannot be undone.`)) return;
@@ -345,20 +334,13 @@ async function loadSongRequests() {
   if (!el) return;
 
   try {
-    const [rsvpRes, partyRes] = await Promise.all([
-      fetch('/api/admin/rsvps'),
-      fetch('/api/admin/guestlist/responses')
-    ]);
-
-    const legacySongs = rsvpRes.ok
-      ? (await rsvpRes.json()).filter(r => r.attending === 'yes' && r.song_name).map(r => ({ name: r.guest_name, song: r.song_name, uri: r.song_uri || '' }))
-      : [];
+    const partyRes = await fetch('/api/admin/guestlist/responses');
 
     const partySongs = partyRes.ok
       ? (await partyRes.json()).filter(p => p.songName).map(p => ({ name: p.partyName, song: p.songName, uri: p.songUri || '' }))
       : [];
 
-    const songs = [...legacySongs, ...partySongs];
+    const songs = partySongs;
 
     if (!songs.length) {
       el.innerHTML = '<span style="color:var(--admin-muted);font-size:0.875rem;">No song requests yet.</span>';
@@ -473,20 +455,13 @@ function renderPartyResponses() {
 // ----------------------------------------------------------
 async function exportSongUris() {
   try {
-    const [rsvpRes, partyRes] = await Promise.all([
-      fetch('/api/admin/rsvps'),
-      fetch('/api/admin/guestlist/responses')
-    ]);
-
-    const legacyLines = rsvpRes.ok
-      ? (await rsvpRes.json()).filter(r => r.attending === 'yes' && r.song_uri).map(r => `${r.song_uri}  # ${r.song_name} (${r.guest_name})`)
-      : [];
+    const partyRes = await fetch('/api/admin/guestlist/responses');
 
     const partyLines = partyRes.ok
       ? (await partyRes.json()).filter(p => p.songUri).map(p => `${p.songUri}  # ${p.songName} (${p.partyName})`)
       : [];
 
-    const allLines = [...legacyLines, ...partyLines];
+    const allLines = partyLines;
     if (!allLines.length) {
       showDashboardMessage('No song requests to export.', 'error');
       return;
@@ -508,7 +483,42 @@ async function exportSongUris() {
 // 8. Export CSV
 // ----------------------------------------------------------
 function exportCsv() {
-  window.location.href = '/api/admin/rsvps/export';
+  window.location.href = '/api/admin/guestlist/export';
+}
+
+// ----------------------------------------------------------
+// 8b. Backups
+// ----------------------------------------------------------
+async function loadBackupStatus() {
+  const el = document.getElementById('backupStatus');
+  if (!el) return;
+  try {
+    const res = await fetch('/api/admin/backup/status');
+    if (!res.ok) throw new Error();
+    const d = await res.json();
+    const last = d.lastBackupEmailAt ? formatSubmitted(d.lastBackupEmailAt) : 'not sent yet';
+    el.textContent = d.to === 'off'
+      ? 'Weekly backup emails are turned off.'
+      : `A backup of the guest list and site data is emailed to ${d.to} every ${d.everyDays} days. Last sent: ${last}.`;
+  } catch {
+    el.textContent = 'Could not load backup status.';
+  }
+}
+
+async function emailBackupNow(btn) {
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = 'Sending…';
+  try {
+    const res = await fetch('/api/admin/backup/email-now', { method: 'POST' });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || 'Failed');
+    showDashboardMessage(`Backup emailed to ${d.to}.`, 'success');
+    loadBackupStatus();
+  } catch (err) {
+    showDashboardMessage(err.message || 'Backup email failed.', 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = label;
+  }
 }
 
 // ----------------------------------------------------------

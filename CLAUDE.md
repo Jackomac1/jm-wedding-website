@@ -21,7 +21,7 @@
 
 - **Runtime:** Node.js + Express (`server.js`) — start with `node server.js` on port 3000
 - **Node.js path:** `/usr/local/bin/node` and `/usr/local/bin/npm` (not in shell PATH by default)
-- **Database:** JSON flat file (`data/db.json`) — no SQLite, no compilation required
+- **Database:** JSON flat file (`data/db.json`) — no SQLite, no compilation required. `writeDb()` is crash-safe: writes `db.json.tmp`, fsyncs, then renames over `db.json`
 - **Auth:** bcryptjs + express-session. Two passwords: site (guests) and admin
 - **Config:** `.env` file — `SITE_PASSWORD`, `ADMIN_PASSWORD`, `SESSION_SECRET`, `PORT`, `SITE_URL`, `RESEND_API_KEY`, `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_PLAYLIST_ID`, `SPOTIFY_REFRESH_TOKEN`
 - **Email:** Resend — contact form POSTs to `/api/contact` → email sent via Resend API to `majaandjack@gmail.com`. From address: `noreply@majaandjack.ca`. Domain verified in Resend.
@@ -51,15 +51,14 @@ JM_Wedding_Website/
 ├── wedding-party.html     REMOVED 2026-08-25 (see note below) — was bridal party + groomsmen
 ├── admin/
 │   ├── login.html
-│   ├── dashboard.html     RSVP toggle, stats, song requests, date-submitted filter (Today / Yesterday / 7 / 30 days / custom range, applies to both response tables, newest first), table, CSV export
-│   ├── qr-generator.html  Single QR + bulk CSV import + printable QR sheet
+│   ├── dashboard.html     Backups card (download / email now), RSVP toggle, stats, song requests, date-submitted filter (Today / Yesterday / 7 / 30 days / custom range, applies to both response tables, newest first), table, CSV export
 │   ├── photos.html        Photo manager: site backgrounds + gallery (Wedding Party tab removed 2026-08-25 along with the page; /api/party + /api/admin/party* still work if needed later, just no admin UI for them)
 │   ├── schedule.html      Schedule event CRUD (add/edit/delete events + RSVP flags)
 │   └── music.html         Background music: Spotify preview search or file upload, enable/disable
 ├── CSS/style.css          Main stylesheet (~1640 lines)
 ├── CSS/admin.css          Admin panel styles (~830 lines)
 ├── JS/main.js             Nav scroll, hamburger, countdown, fade-ins, background music player
-├── JS/rsvp.js             RSVP form: status check, token pre-fill, submit
+├── JS/rsvp.js             RSVP page: open/closed check, find-your-name search, party RSVP form
 ├── JS/admin.js            Dashboard: stats, table, toggle, delete, export
 └── Images/                All photos (see Photo Filenames below)
 ```
@@ -75,18 +74,15 @@ JM_Wedding_Website/
 | POST | `/api/admin/auth` | — | Admin login |
 | POST | `/api/admin/logout` | — | Admin logout |
 | GET | `/api/rsvp/status` | — | Is RSVP open? |
-| GET | `/api/rsvp/token/:token` | — | Pre-fill data for token |
-| POST | `/api/rsvp` | — | Submit RSVP |
-| GET | `/api/admin/rsvps` | admin | All RSVPs |
-| GET | `/api/admin/rsvps/export` | admin | CSV download |
-| GET | `/api/admin/stats` | admin | Counts |
+| GET | `/api/admin/stats` | admin | Counts (guest-list parties only) |
+| GET | `/api/rsvp/search` | site | Fuzzy name search → `{id, name, partyId, partyName}` (401 JSON if not signed in) |
+| GET | `/api/rsvp/party/:partyId` | site | What the RSVP form needs for one party. **Never returns email or phone** — only `hasEmail` / `hasPhone`; no admin notes or email-send fields |
+| POST | `/api/rsvp/party/:partyId` | site | Submit/update a party's RSVP; blank email or phone keeps the one on file |
+| GET | `/api/admin/backup/download` | admin | Zip: `data/db-backup.json` (secrets removed), `Guest List.csv`, `Images/`, `audio/`, README |
+| GET | `/api/admin/backup/status` | admin | `{to, lastBackupEmailAt, everyDays}` |
+| POST | `/api/admin/backup/email-now` | admin | Email the data backup now |
 | GET | `/api/admin/rsvp-status` | admin | Current open/closed |
 | POST | `/api/admin/rsvp/toggle` | admin | Open/close RSVP |
-| DELETE | `/api/admin/rsvps/:id` | admin | Delete RSVP |
-| POST | `/api/admin/qr/generate` | admin | Generate single QR |
-| GET | `/api/admin/tokens` | admin | All guest tokens |
-| DELETE | `/api/admin/tokens/:id` | admin | Delete token |
-| POST | `/api/admin/guests/import` | admin | Bulk CSV import → tokens |
 | GET | `/api/gallery` | site | Gallery photo list (for guest page) |
 | GET | `/api/party` | site | Wedding party data (for guest page) |
 | POST | `/api/admin/photos/site/:slot` | admin | Replace a site background photo |
@@ -102,7 +98,6 @@ JM_Wedding_Website/
 | POST | `/api/admin/events` | admin | Create schedule event |
 | PUT | `/api/admin/events/:id` | admin | Update schedule event |
 | DELETE | `/api/admin/events/:id` | admin | Delete schedule event |
-| GET | `/api/admin/qr/print-sheet` | admin | Printable HTML page of all QR codes |
 | GET | `/api/spotify/auth` | admin | One-time Spotify OAuth — redirects to Spotify consent screen |
 | GET | `/api/spotify/callback` | admin | OAuth callback — saves refresh token, displays it for copying to env |
 | GET | `/api/spotify/search` | — | Search Spotify tracks (used by RSVP form + music admin); now includes `preview_url` field |
@@ -130,7 +125,17 @@ JM_Wedding_Website/
 | POST | `/api/admin/guestlist/emails/bulk` | admin | `{text, dryRun}` — one line per party, name, then a tab or pipe, then `email1, email2`; sets `party.email` only on parties with no RSVP; returns updated / alreadyRsvped / notFound / invalid |
 | GET/POST | `/api/admin/email/details` | admin | `db.emailDetails` — ceremony/cocktail/reception times+venues+addresses and dress code shown in the attending/reminder email's "Wedding Details" block |
 
-**Non-responder emails (added 2026-12-11):** Admin can add an email to a party that hasn't RSVPed (Guest List → + Add Email, via the silent PUT above). The RSVP form prefills it, and `POST /api/rsvp/party/:partyId` keeps the stored email if the guest leaves the box blank (a typed email still replaces it). `party.email` may hold several comma-separated addresses (`emailList()` / `isValidEmailList()` in server.js) so everyone in a group gets the email; every send to a party (confirmation, reminder blast, non-responder emails) goes to all of them. The RSVP form's email box has `multiple` so a prefilled list still submits.
+**Non-responder emails (added 2026-12-11):** Admin can add an email to a party that hasn't RSVPed (Guest List → + Add Email, via the silent PUT above). `POST /api/rsvp/party/:partyId` keeps the stored email if the guest leaves the box blank (a typed email still replaces it); the form shows "We have an email on file" instead of the address. `party.email` may hold several comma-separated addresses (`emailList()` / `isValidEmailList()` in server.js) so everyone in a group gets the email; every send to a party (confirmation, reminder blast, non-responder emails) goes to all of them. The RSVP form's email box has `multiple`.
+
+## Backups (added 2026-12-11)
+
+- **Weekly email** to `BACKUP_EMAIL_TO` (env var; default `jackonhl@gmail.com`; `off` disables): `Guest List.csv` + `db-backup.json` attached. `weeklyBackupCheck()` runs a minute after start-up and hourly, and sends when `db.settings.lastBackupEmailAt` is 7+ days old or missing, so redeploys don't add or skip backups. Skipped when `RESEND_API_KEY` isn't set (local dev).
+- **Download Full Backup** (dashboard + sidebar): streamed zip via `archiver`, including photos and music (~110 MB).
+- `backupData()` strips `settings.site_password`, `settings.admin_password`, `settings.emailSitePassword` and `settings.spotifyRefreshToken` from every backup. Restore guest data into the live db.json (or via the silent party PUT), not by overwriting it.
+
+## Old token/QR RSVP system — removed 2026-12-11
+
+The original token-based RSVP flow (`/rsvp?token=…`, `POST /api/rsvp`, `/api/admin/rsvps*`, the QR generator page, the dashboard's legacy rows) is gone; it had 0 responses. `db.rsvps` and `db.guestTokens` are left in db.json untouched. Old `?token=` links still open the RSVP page, which now always shows the find-your-name flow. Guests who can't find their name are pointed to majaandjack@gmail.com.
 
 ## Colour Palette
 
@@ -221,7 +226,7 @@ SITE_PHOTO_SLOTS in server.js includes both `home` and `home-mobile` variants fo
 
 ## RSVP Form Fields (current)
 
-Name, email, phone, attending yes/no, guest count (shown when attending), events checklist (shown when attending — see below), dietary restrictions (shown when attending), song request — Spotify search + pick (shown when attending), message to Jack & Maja
+Find-your-name search → party card: attending / not attending per member (and plus-one), email, phone, events checklist, dietary restrictions, song request (Spotify search + pick), message to Jack & Maja. Email and phone are not pre-filled (the API never returns them); placeholders say when one is on file, and leaving the box blank keeps it.
 
 ## RSVP Event Checkboxes
 
@@ -244,7 +249,7 @@ Editing either `db.emailTemplates` or `db.emailDetails` does not require a code 
 
 ## RSVP Phone Push Notifications (added 2026-10-05)
 
-`sendRsvpNotification(title, message)` in `server.js` posts to [ntfy.sh](https://ntfy.sh) (a free push-notification service, no account needed) whenever a guest submits an RSVP — both the real party-based flow (`POST /api/rsvp/party/:partyId`) and the legacy token-based one (`POST /api/rsvp`) trigger it, fire-and-forget, right after `writeDb()`. No-ops silently if `NTFY_TOPIC` isn't set.
+`sendRsvpNotification(title, message)` in `server.js` posts to [ntfy.sh](https://ntfy.sh) (a free push-notification service, no account needed) whenever a guest submits an RSVP (`POST /api/rsvp/party/:partyId`), fire-and-forget, right after `writeDb()`. No-ops silently if `NTFY_TOPIC` isn't set.
 
 - **`NTFY_TOPIC`** (Railway env var) — the ntfy topic name. On the free tier this name *is* the access control: anyone who knows it can read (or send fake messages to) the topic, so it's a long random string (`jm-wedding-rsvp-<20 random chars>`), not something guessable. To receive notifications: install the ntfy app (iOS/Android), subscribe to this exact topic name.
 - Title format: `RSVP: {party or guest name} — N attending` or `— declined`. Body: a short comma-joined list of what's notable (dietary notes / song request / message left), or a generic fallback line if none of those apply.

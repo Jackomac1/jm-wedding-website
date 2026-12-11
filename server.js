@@ -6,9 +6,9 @@ const express = require('express');
 const session = require('express-session');
 const bcrypt  = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
-const QRCode      = require('qrcode');
 const multer      = require('multer');
 const { Resend }  = require('resend');
+const archiver    = require('archiver');
 const axios       = require('axios');
 const path    = require('path');
 const fs      = require('fs');
@@ -38,8 +38,19 @@ function readDb() {
   return JSON.parse(fs.readFileSync(dbFile, 'utf8'));
 }
 
+// Crash-safe save: write the whole file to a temporary copy, flush it to disk, then swap it
+// in with a rename (atomic on the same disk). If the server stops mid-save, db.json is either
+// the old version or the new one, never half-written.
 function writeDb(data) {
-  fs.writeFileSync(dbFile, JSON.stringify(data, null, 2), 'utf8');
+  const tmp = dbFile + '.tmp';
+  const fd  = fs.openSync(tmp, 'w');
+  try {
+    fs.writeSync(fd, JSON.stringify(data, null, 2), null, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, dbFile);
 }
 
 function getDb() {
@@ -450,6 +461,13 @@ function requireSiteAuth(req, res, next) {
   // siteAuthenticated only, so an admin-only session can still open /enter to view it.
   if (req.session && (req.session.siteAuthenticated || req.session.adminAuthenticated)) return next();
   res.redirect('/enter');
+}
+
+// Same check as requireSiteAuth, but for API calls: answers 401 JSON instead of redirecting,
+// so the RSVP page can send the guest back to the password page.
+function requireSiteAuthApi(req, res, next) {
+  if (req.session && (req.session.siteAuthenticated || req.session.adminAuthenticated)) return next();
+  res.status(401).json({ error: 'Please enter the website password again.' });
 }
 
 function requireAdminAuth(req, res, next) {
@@ -925,90 +943,6 @@ app.get('/api/rsvp/status', (req, res) => {
   res.json({ isOpen: db.settings.rsvp_open === true });
 });
 
-app.get('/api/rsvp/token/:token', (req, res) => {
-  const db  = getDb();
-  const tok = db.guestTokens.find(t => t.token === req.params.token);
-  if (!tok) return res.status(404).json({ error: 'Token not found' });
-  res.json({ guestName: tok.guestName, groupName: tok.groupName, maxGuests: tok.maxGuests });
-});
-
-app.post('/api/rsvp', async (req, res) => {
-  const db = getDb();
-  if (!db.settings.rsvp_open) {
-    return res.status(403).json({ error: 'RSVP is currently closed' });
-  }
-
-  const { guest_name, email, phone, attending, guest_count, guest_names, dietary_restrictions, events, message, token, song_uri, song_name } = req.body;
-
-  if (!guest_name || !attending) {
-    return res.status(400).json({ error: 'Name and attendance are required' });
-  }
-
-  const att = attending.toLowerCase();
-  if (!['yes', 'no'].includes(att)) {
-    return res.status(400).json({ error: 'Invalid attendance value' });
-  }
-
-  const names = Array.isArray(guest_names) && guest_names.length ? guest_names.filter(Boolean) : null;
-  const count = names ? names.length : (parseInt(guest_count, 10) || 1);
-
-  if (token) {
-    const tok = db.guestTokens.find(t => t.token === token);
-    if (!tok) {
-      return res.status(400).json({ error: 'Invalid invitation link. Please contact us for help.' });
-    }
-    if (count > tok.maxGuests) {
-      return res.status(400).json({ error: `Your invitation allows up to ${tok.maxGuests} guest(s).` });
-    }
-  }
-
-  const id = db.rsvps.length ? Math.max(...db.rsvps.map(r => r.id)) + 1 : 1;
-  db.rsvps.push({
-    id,
-    guest_name,
-    email:                email || null,
-    phone:                phone || null,
-    attending:            att,
-    guest_count:          count,
-    guest_names:          names || [guest_name],
-    dietary_restrictions: dietary_restrictions || null,
-    message:              message || null,
-    token:                token || null,
-    events:               Array.isArray(events) ? events : [],
-    song_uri:             song_uri || null,
-    song_name:            song_name || null,
-    submitted_at:         new Date().toISOString()
-  });
-  writeDb(db);
-
-  // Fire-and-forget phone push notification
-  try {
-    const title = att === 'yes'
-      ? `RSVP: ${guest_name} — ${count} attending`
-      : `RSVP: ${guest_name} — declined`;
-    const notes = [];
-    if (dietary_restrictions) notes.push('dietary notes');
-    if (song_name)            notes.push(`song: ${song_name}`);
-    if (message)              notes.push('left a message');
-    sendRsvpNotification(title, notes.length ? notes.join(', ') : 'Submitted via majaandjack.ca');
-  } catch (e) {
-    console.error('Notification build error:', e.message);
-  }
-
-  // Add song to Spotify playlist if provided and guest is attending
-  const hasSpotifyToken = process.env.SPOTIFY_REFRESH_TOKEN || db.settings.spotifyRefreshToken;
-  if (att === 'yes' && song_uri && hasSpotifyToken) {
-    try {
-      await addTrackToPlaylist(song_uri);
-    } catch (err) {
-      console.error('Spotify add track failed:', err.message, err.response?.data);
-      // Don't fail the RSVP if Spotify fails
-    }
-  }
-
-  res.json({ success: true, message: 'RSVP submitted successfully' });
-});
-
 // ---------------------------------------------------------------------------
 // API — Gallery & Party (site-auth — for guest-facing pages)
 // ---------------------------------------------------------------------------
@@ -1118,11 +1052,6 @@ app.put('/api/admin/days/:dayOrder', requireAdminAuth, (req, res) => {
 // ---------------------------------------------------------------------------
 // API — Admin: RSVPs
 // ---------------------------------------------------------------------------
-app.get('/api/admin/rsvps', requireAdminAuth, (req, res) => {
-  const db = getDb();
-  res.json([...db.rsvps].reverse());
-});
-
 app.get('/api/admin/rsvp-status', requireAdminAuth, (req, res) => {
   const db = getDb();
   res.json({ isOpen: db.settings.rsvp_open === true });
@@ -1135,39 +1064,10 @@ app.post('/api/admin/rsvp/toggle', requireAdminAuth, (req, res) => {
   res.json({ isOpen: db.settings.rsvp_open });
 });
 
-app.delete('/api/admin/rsvps/:id', requireAdminAuth, (req, res) => {
-  const db  = getDb();
-  const idx = db.rsvps.findIndex(r => r.id === parseInt(req.params.id, 10));
-  if (idx === -1) return res.status(404).json({ error: 'RSVP not found' });
-  db.rsvps.splice(idx, 1);
-  writeDb(db);
-  res.json({ success: true });
-});
-
-app.get('/api/admin/rsvps/export', requireAdminAuth, (req, res) => {
-  const db   = getDb();
-  const esc  = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const header = 'ID,Name,Email,Phone,Attending,Guests,Guest Names,Dietary,Events,Message,Token,Submitted\n';
-  const rows   = db.rsvps.map(r =>
-    [r.id, r.guest_name, r.email, r.phone, r.attending, r.guest_count,
-     (r.guest_names || []).join('; '),
-     r.dietary_restrictions, (r.events || []).join('; '), r.message, r.token, r.submitted_at].map(esc).join(',')
-  );
-  res.setHeader('Content-Type', 'text/csv');
-  res.setHeader('Content-Disposition', 'attachment; filename="rsvps.csv"');
-  res.send(header + rows.join('\n'));
-});
-
 app.get('/api/admin/stats', requireAdminAuth, (req, res) => {
   const db              = getDb();
   const guests          = db.guestList || [];
   const submittedParties = (db.parties || []).filter(p => p.submittedAt);
-
-  // Legacy token-based RSVP counts
-  const legacyTotal        = db.rsvps.length;
-  const legacyAttending    = db.rsvps.filter(r => r.attending === 'yes').length;
-  const legacyNotAttending = db.rsvps.filter(r => r.attending === 'no').length;
-  const legacyGuests       = db.rsvps.filter(r => r.attending === 'yes').reduce((s, r) => s + (r.guest_count || 1), 0);
 
   // Guest-list party RSVP counts
   const partyAttending    = submittedParties.filter(p =>
@@ -1184,10 +1084,10 @@ app.get('/api/admin/stats', requireAdminAuth, (req, res) => {
     return sum;
   }, 0);
 
-  const total        = legacyTotal        + submittedParties.length;
-  const attending    = legacyAttending    + partyAttending;
-  const notAttending = legacyNotAttending + partyNotAttending;
-  const totalGuests  = legacyGuests       + partyGuests;
+  const total        = submittedParties.length;
+  const attending    = partyAttending;
+  const notAttending = partyNotAttending;
+  const totalGuests  = partyGuests;
 
   const rsvpEvents = (db.scheduleEvents || [])
     .filter(e => e.showOnRsvp)
@@ -1196,8 +1096,6 @@ app.get('/api/admin/stats', requireAdminAuth, (req, res) => {
   const eventCounts = {};
   const eventLabels = {};
   rsvpEvents.forEach(evt => {
-    const legacyCount = db.rsvps.filter(r => Array.isArray(r.events) && r.events.includes(evt.slug)).length;
-
     let partyPersonCount = 0;
     submittedParties
       .filter(p => Array.isArray(p.events) && p.events.includes(evt.slug))
@@ -1208,7 +1106,7 @@ app.get('/api/admin/stats', requireAdminAuth, (req, res) => {
         });
       });
 
-    eventCounts[evt.slug] = legacyCount + partyPersonCount;
+    eventCounts[evt.slug] = partyPersonCount;
     eventLabels[evt.slug] = evt.rsvpLabel || evt.title;
   });
 
@@ -2004,7 +1902,7 @@ app.delete('/api/admin/accommodations/:id', requireAdminAuth, (req, res) => {
 // ---------------------------------------------------------------------------
 // API — Guest list RSVP (public)
 // ---------------------------------------------------------------------------
-app.get('/api/rsvp/search', (req, res) => {
+app.get('/api/rsvp/search', requireSiteAuthApi, (req, res) => {
   const q = (req.query.q || '').trim();
   if (q.length < 2) return res.json([]);
   const db      = getDb();
@@ -2024,12 +1922,24 @@ app.get('/api/rsvp/search', (req, res) => {
   res.json(results);
 });
 
-app.get('/api/rsvp/party/:partyId', (req, res) => {
+app.get('/api/rsvp/party/:partyId', requireSiteAuthApi, (req, res) => {
   const db    = getDb();
-  const party = (db.parties || []).find(p => p.id === req.params.partyId);
-  if (!party) return res.status(404).json({ error: 'Party not found' });
+  const full  = (db.parties || []).find(p => p.id === req.params.partyId);
+  if (!full) return res.status(404).json({ error: 'Party not found' });
 
-  const members    = (db.guestList || []).filter(g => g.partyId === party.id);
+  // Only what the RSVP form needs. Email and phone are never sent back (just whether we have
+  // them), and admin-only fields (notes, email send dates, exclusions) stay on the server.
+  const party = {
+    id: full.id, name: full.name, submittedAt: full.submittedAt || null,
+    events: full.events || [], dietary: full.dietary || '', message: full.message || '',
+    songUri: full.songUri || '', songName: full.songName || '',
+    hasEmail: !!(full.email && String(full.email).trim()),
+    hasPhone: !!(full.phone && String(full.phone).trim())
+  };
+  const members = (db.guestList || []).filter(g => g.partyId === full.id).map(g => ({
+    id: g.id, name: g.name, partyId: g.partyId, plusOneAllowed: !!g.plusOneAllowed,
+    rsvpStatus: g.rsvpStatus, plusOneName: g.plusOneName || null, plusOneStatus: g.plusOneStatus || null
+  }));
   const deadline   = db.settings.rsvp_guest_deadline;
   const pastDeadline = deadline && new Date(deadline) < new Date();
 
@@ -2042,7 +1952,7 @@ app.get('/api/rsvp/party/:partyId', (req, res) => {
   });
 });
 
-app.post('/api/rsvp/party/:partyId', (req, res) => {
+app.post('/api/rsvp/party/:partyId', requireSiteAuthApi, (req, res) => {
   const db = getDb();
   if (!db.settings.rsvp_open) return res.status(403).json({ error: 'RSVP is currently closed.' });
 
@@ -2089,7 +1999,7 @@ app.post('/api/rsvp/party/:partyId', (req, res) => {
   party.songName    = (songName || '').trim();
   // Keep an email the admin added for this party if the guest leaves the box blank
   party.email       = (email    || '').trim() || party.email || '';
-  party.phone       = (phone    || '').trim();
+  party.phone       = (phone    || '').trim() || party.phone || '';   // blank keeps the one on file
   writeDb(db);
   res.json({ success: true });
 
@@ -2407,6 +2317,144 @@ app.post('/api/admin/guestlist/settings', requireAdminAuth, (req, res) => {
   writeDb(db);
   res.json({ success: true, deadline: db.settings.rsvp_guest_deadline });
 });
+
+// ---------------------------------------------------------------------------
+// Backups — admin download (data + photos + music) and a weekly email of the data
+// ---------------------------------------------------------------------------
+// Secrets are taken out of every backup: the password hashes, the website password typed for
+// the emails, and the Spotify token. To restore, put the guest data back into the live
+// db.json (or use the silent PUT /api/admin/guestlist/party/:partyId), not over it wholesale.
+const BACKUP_EMAIL_TO = process.env.BACKUP_EMAIL_TO || 'jackonhl@gmail.com';   // 'off' disables
+const BACKUP_EVERY_MS = 7 * 24 * 60 * 60 * 1000;
+
+function backupData(db) {
+  const copy = JSON.parse(JSON.stringify(db));
+  if (copy.settings) {
+    delete copy.settings.site_password;
+    delete copy.settings.admin_password;
+    delete copy.settings.emailSitePassword;
+    delete copy.settings.spotifyRefreshToken;
+  }
+  copy._backup = {
+    takenAt: new Date().toISOString(),
+    note: 'Password hashes, the emailed website password and the Spotify token are removed on purpose.'
+  };
+  return copy;
+}
+
+function guestListCsv(db) {
+  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const parties = db.parties || [];
+  const rows = [['Name', 'Party', 'RSVP Status', 'Email', 'Phone', 'Dietary Restrictions', 'Song Choice',
+                 'Events', 'Message', 'Notes', 'Submitted At (UTC)'].map(q).join(',')];
+  (db.guestList || []).forEach(g => {
+    const p = parties.find(x => x.id === g.partyId) || {};
+    const rest = [p.email, p.phone, p.dietary, p.songName, (p.events || []).join(', '), p.message, g.notes, p.submittedAt];
+    rows.push([g.name, p.name, g.rsvpStatus, ...rest].map(q).join(','));
+    if (g.plusOneAllowed && g.plusOneName) rows.push([g.plusOneName, p.name, g.plusOneStatus || 'pending', ...rest].map(q).join(','));
+  });
+  return '﻿' + rows.join('\r\n');   // BOM so Excel reads accents correctly
+}
+
+function backupSummary(db) {
+  const parties = db.parties || [];
+  const guests  = db.guestList || [];
+  return {
+    groups:    parties.length,
+    responded: parties.filter(p => p.submittedAt).length,
+    guests:    guests.length + guests.filter(g => g.plusOneAllowed).length,
+    attending: guests.filter(g => g.rsvpStatus === 'attending').length +
+               guests.filter(g => g.plusOneAllowed && g.plusOneStatus === 'attending').length
+  };
+}
+
+function backupStamp(d = new Date()) {
+  return d.toISOString().slice(0, 16).replace('T', '_').replace(':', '-');   // 2026-12-11_20-30 (UTC)
+}
+
+app.get('/api/admin/backup/download', requireAdminAuth, (req, res) => {
+  const db    = getDb();
+  const stamp = backupStamp();
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="wedding-website-backup-${stamp}.zip"`);
+  const zip = archiver('zip', { zlib: { level: 6 } });
+  zip.on('error', err => { console.error('Backup zip failed:', err.message); res.destroy(err); });
+  zip.pipe(res);
+  const sum = backupSummary(db);
+  zip.append(JSON.stringify(backupData(db), null, 2), { name: 'data/db-backup.json' });
+  zip.append(guestListCsv(db), { name: 'Guest List.csv' });
+  zip.append(
+    `Jack & Maja wedding website backup\nTaken: ${new Date().toISOString()} (UTC)\n\n` +
+    `${sum.groups} groups, ${sum.guests} invited guests, ${sum.responded} groups RSVPed, ${sum.attending} attending.\n\n` +
+    `data/db-backup.json  - all site data (guest list, RSVPs, emails, schedule, details...). Passwords and tokens removed.\n` +
+    `Guest List.csv       - one row per guest, opens in Excel.\n` +
+    `Images/, audio/      - every uploaded photo and the background music.\n`,
+    { name: 'README.txt' });
+  if (fs.existsSync(imagesDir)) zip.directory(imagesDir, 'Images');
+  if (fs.existsSync(audioDir))  zip.directory(audioDir, 'audio');
+  zip.finalize();
+});
+
+async function sendBackupEmail(reason) {
+  const db  = getDb();
+  const sum = backupSummary(db);
+  const now = new Date();
+  const label = now.toLocaleDateString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', year: 'numeric' });
+  const stamp = backupStamp(now);
+  const result = await resend.emails.send({
+    from:    'Jack & Maja Website <noreply@majaandjack.ca>',
+    to:      emailList(BACKUP_EMAIL_TO),
+    subject: `Wedding website backup — ${label}`,
+    html: `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#1f2937;line-height:1.6;">
+      <p><strong>Backup of majaandjack.ca</strong> (${escEmail(reason)})</p>
+      <p>${sum.groups} groups &middot; ${sum.guests} invited guests &middot; ${sum.responded} groups RSVPed &middot; ${sum.attending} attending</p>
+      <p>Attached: <strong>Guest List.csv</strong> (opens in Excel) and <strong>db-backup.json</strong> (all site data, for restoring).
+      Passwords and tokens are left out on purpose. Photos and music aren't attached because they're too big for email;
+      use <em>Download Full Backup</em> in the admin panel for those.</p>
+    </div>`,
+    attachments: [
+      { filename: `Guest List ${stamp}.csv`,  content: Buffer.from(guestListCsv(db), 'utf8').toString('base64') },
+      { filename: `db-backup-${stamp}.json`, content: Buffer.from(JSON.stringify(backupData(db), null, 2), 'utf8').toString('base64') }
+    ]
+  });
+  if (result && result.error) throw new Error(result.error.message || 'Send failed');
+  const db2 = getDb();                        // fresh read so nothing saved meanwhile is lost
+  db2.settings.lastBackupEmailAt = now.toISOString();
+  writeDb(db2);
+  return now.toISOString();
+}
+
+app.get('/api/admin/backup/status', requireAdminAuth, (_req, res) => {
+  const db = getDb();
+  res.json({ to: BACKUP_EMAIL_TO, lastBackupEmailAt: db.settings.lastBackupEmailAt || null, everyDays: 7 });
+});
+
+app.post('/api/admin/backup/email-now', requireAdminAuth, async (_req, res) => {
+  if (BACKUP_EMAIL_TO === 'off') return res.status(400).json({ error: 'Backup emails are turned off (BACKUP_EMAIL_TO=off).' });
+  try {
+    const at = await sendBackupEmail('sent from the admin panel');
+    res.json({ success: true, to: BACKUP_EMAIL_TO, lastBackupEmailAt: at });
+  } catch (err) {
+    res.status(500).json({ error: 'Backup email failed: ' + err.message });
+  }
+});
+
+// Weekly: checked hourly (and a minute after start-up); sends when the last backup email is
+// 7+ days old or there has never been one. The date is stored in db.json, so redeploys
+// don't cause extra or missed backups. Skipped where no Resend key is set (local dev).
+async function weeklyBackupCheck() {
+  if (BACKUP_EMAIL_TO === 'off' || !process.env.RESEND_API_KEY) return;
+  try {
+    const last = getDb().settings.lastBackupEmailAt;
+    if (last && Date.now() - new Date(last).getTime() < BACKUP_EVERY_MS) return;
+    await sendBackupEmail('weekly automatic backup');
+    console.log('Weekly backup emailed to', BACKUP_EMAIL_TO);
+  } catch (err) {
+    console.error('Weekly backup email failed:', err.message);
+  }
+}
+setTimeout(weeklyBackupCheck, 60 * 1000);
+setInterval(weeklyBackupCheck, 60 * 60 * 1000);
 
 // ---------------------------------------------------------------------------
 // Start
