@@ -119,7 +119,16 @@ JM_Wedding_Website/
 | GET | `/api/admin/email/recipients` | admin | Parties who've RSVPed with an email, for the reminder blast list |
 | POST | `/api/admin/email/blast` | admin | Send the reminder template to every party with at least one attending member |
 | GET/POST | `/api/admin/email/templates` | admin | `db.emailTemplates` — subject/message for attending, declined, reminder |
+| GET | `/api/admin/email/pending` | admin | Parties with no RSVP yet: email, last-sent dates, per-email exclude flags, plus the `rsvpReminder` / `noResponse` templates (defaults filled in) |
+| POST | `/api/admin/email/pending/templates` | admin | Save subject/headline/message for `rsvpReminder` or `noResponse` (stored in `db.emailTemplates`) |
+| POST | `/api/admin/email/pending/exclude` | admin | `{partyId, type, excluded}` — sets `party.excludeRsvpReminder` / `party.excludeNoResponse` |
+| POST | `/api/admin/email/pending/preview` | admin | Rendered HTML for the editor preview (sample party) |
+| POST | `/api/admin/email/pending/test` | admin | Send one `[TEST]` copy to a given address |
+| POST | `/api/admin/email/pending/send` | admin | Send to every party with no RSVP, a valid email and not excluded. Sequential (~0.6s apart for Resend limits); re-reads db.json before each email so a party that RSVPs mid-send is skipped, and writes only `party.rsvpReminderSentAt` / `party.noResponseSentAt` back |
+
 | GET/POST | `/api/admin/email/details` | admin | `db.emailDetails` — ceremony/cocktail/reception times+venues+addresses and dress code shown in the attending/reminder email's "Wedding Details" block |
+
+**Non-responder emails (added 2026-12-11):** Admin can add an email to a party that hasn't RSVPed (Guest List → + Add Email, via the silent PUT above). The RSVP form prefills it, and `POST /api/rsvp/party/:partyId` keeps the stored email if the guest leaves the box blank (a typed email still replaces it).
 
 ## Colour Palette
 

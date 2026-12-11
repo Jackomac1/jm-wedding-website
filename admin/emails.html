@@ -238,6 +238,21 @@
     @media (max-width: 640px) {
       .details-grid { grid-template-columns: 1fr; }
     }
+    /* Not-yet-RSVPed emails */
+    .pending-card { border-left: 4px solid #b7791f; }
+    .pending-grid { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap:1.5rem; }
+    @media (max-width: 900px) { .pending-grid { grid-template-columns: 1fr; } }
+    .pending-preview { width:100%; height:560px; border:1px solid var(--admin-border); border-radius:var(--radius-md); background:#F5E6D3; }
+    .pending-row-excluded td { color: var(--admin-muted); }
+    .pending-row-excluded .email-cell { text-decoration: line-through; opacity: 0.6; }
+    .pending-row-noemail td { color: var(--admin-muted); }
+    .pill { font-size:0.7rem; font-weight:700; text-transform:uppercase; padding:0.2rem 0.55rem; border-radius:99px; white-space:nowrap; }
+    .pill-yes  { background:rgba(61,107,77,0.12); color:#3D6B4D; }
+    .pill-no   { background:var(--admin-bg); color:var(--admin-muted); border:1px solid var(--admin-border); }
+    .pill-warn { background:rgba(183,121,31,0.12); color:#b7791f; }
+    .pending-include { width:16px; height:16px; accent-color:var(--admin-accent); cursor:pointer; }
+    .pending-test { display:flex; gap:0.5rem; flex-wrap:wrap; align-items:flex-end; margin-top:1rem; }
+    .pending-test .tmpl-field { margin:0; flex:1; min-width:200px; }
   </style>
 </head>
 <body>
@@ -327,12 +342,90 @@
 
         <!-- Intro card -->
         <div class="admin-card" style="padding:1.5rem;margin-bottom:1.5rem;">
-          <h2 style="font-size:1rem;font-weight:700;color:var(--admin-text);margin:0 0 0.5rem;">Reminder Email Blast</h2>
+          <h2 style="font-size:1rem;font-weight:700;color:var(--admin-text);margin:0 0 0.5rem;">Reminder Email Blast (guests who RSVPed yes)</h2>
           <p style="font-size:0.9rem;color:var(--admin-muted);margin:0;">
             Send a reminder email to all guests who have RSVPed and provided an email address.
             Only parties with at least one attending member will receive the email.
             Parties with no attending guests are shown in the list but will be skipped.
           </p>
+        </div>
+
+
+        <!-- Emails to groups that haven't RSVPed -->
+        <div class="admin-card pending-card" style="padding:1.5rem;margin-bottom:1.5rem;" id="pendingSection">
+          <h2 style="font-size:1rem;font-weight:700;color:var(--admin-text);margin:0 0 0.5rem;">Emails to Groups Who Haven't RSVPed</h2>
+          <p style="font-size:0.9rem;color:var(--admin-muted);margin:0 0 1.25rem;">
+            These only ever go to groups that have <strong>not</strong> RSVPed yet and have an email address (add emails on the
+            <a href="/admin/guestlist">Guest List</a> page). Untick a group to leave them out of that email. If someone RSVPs
+            while emails are going out, they're skipped automatically.
+          </p>
+
+          <div class="tmpl-tabs" id="pendingTabs">
+            <button class="tmpl-tab active" data-ptype="rsvpReminder">Reminder to RSVP</button>
+            <button class="tmpl-tab" data-ptype="noResponse">No Response (taken as a no)</button>
+          </div>
+
+          <div class="pending-grid">
+            <div>
+              <div class="tmpl-field">
+                <label for="p-subject">Subject Line</label>
+                <input type="text" id="p-subject">
+              </div>
+              <div class="tmpl-field">
+                <label for="p-headline">Headline</label>
+                <input type="text" id="p-headline">
+              </div>
+              <div class="tmpl-field">
+                <label for="p-message">Message</label>
+                <textarea id="p-message" rows="6"></textarea>
+              </div>
+              <p style="font-size:0.78rem;color:var(--admin-muted);margin:-0.4rem 0 1rem;">
+                Every email also lists the names on that group's invitation and has a button to the RSVP page.
+                Leave a box empty to use the default wording.
+              </p>
+              <button class="btn btn-primary btn-sm" id="pendingSaveBtn">Save Wording</button>
+
+              <div class="pending-test">
+                <div class="tmpl-field">
+                  <label for="p-testTo">Send a test to</label>
+                  <input type="email" id="p-testTo" value="majaandjack@gmail.com">
+                </div>
+                <button class="btn btn-secondary btn-sm" id="pendingTestBtn">Send Test</button>
+              </div>
+              <p style="font-size:0.75rem;color:var(--admin-muted);margin:0.4rem 0 0;">The test uses the saved wording and goes only to the address above.</p>
+            </div>
+            <div>
+              <label style="font-size:0.75rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--admin-muted);display:block;margin-bottom:0.3rem;">Preview</label>
+              <iframe class="pending-preview" id="pendingPreview" title="Email preview" sandbox=""></iframe>
+            </div>
+          </div>
+
+          <h3 style="font-size:0.85rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--admin-muted);margin:1.75rem 0 0.5rem;">Who Will Receive This Email</h3>
+          <div id="pendingCount" class="recipients-count">Loading&hellip;</div>
+          <div id="pendingClosedWarn" class="admin-alert admin-alert-error" style="display:none;margin-bottom:1rem;">
+            RSVPs are currently closed, so guests who get this email won't be able to RSVP on the website until you open RSVPs again on the Dashboard.
+          </div>
+          <div style="overflow-x:auto;">
+            <table class="recipients-table">
+              <thead>
+                <tr>
+                  <th style="width:70px;">Include</th>
+                  <th>Group</th>
+                  <th>Email</th>
+                  <th>Last Sent</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="pendingTbody">
+                <tr><td colspan="5" style="text-align:center;color:var(--admin-muted);padding:1.5rem;">Loading&hellip;</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div style="margin-top:1.5rem;">
+            <button class="btn btn-primary" id="pendingSendBtn" style="font-size:1rem;padding:0.75rem 2rem;">Send</button>
+            <div id="pendingResult" class="blast-result" style="margin-top:1rem;display:none;"></div>
+          </div>
         </div>
 
         <!-- Wedding Details Editor -->
@@ -788,10 +881,224 @@
       }
     });
 
+
+    // ── Emails to groups that haven't RSVPed ───────────────────────────────────
+    const PENDING_LABEL = { rsvpReminder: 'Reminder to RSVP', noResponse: '"No response" email' };
+    const PENDING_SENT  = { rsvpReminder: 'rsvpReminderSentAt', noResponse: 'noResponseSentAt' };
+    const PENDING_EXCL  = { rsvpReminder: 'excludeRsvpReminder', noResponse: 'excludeNoResponse' };
+    let pendingType = 'rsvpReminder';
+    let pendingData = { parties: [], templates: {}, rsvpOpen: true };
+    const pendingDrafts = {};   // unsaved edits per email type
+    let previewTimer = null;
+
+    function fmtShort(iso) {
+      return iso ? new Date(iso).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' }) : '—';
+    }
+
+    function readPendingFields() {
+      return {
+        subject:  document.getElementById('p-subject').value,
+        headline: document.getElementById('p-headline').value,
+        message:  document.getElementById('p-message').value
+      };
+    }
+
+    function fillPendingFields() {
+      const t = pendingDrafts[pendingType] || pendingData.templates[pendingType] || {};
+      document.getElementById('p-subject').value  = t.subject  || '';
+      document.getElementById('p-headline').value = t.headline || '';
+      document.getElementById('p-message').value  = t.message  || '';
+      document.getElementById('pendingSendBtn').textContent = `Send ${PENDING_LABEL[pendingType]}`;
+      refreshPendingPreview();
+    }
+
+    async function refreshPendingPreview() {
+      try {
+        const res = await fetch('/api/admin/email/pending/preview', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: pendingType, ...readPendingFields() })
+        });
+        const d = await res.json();
+        if (res.ok) document.getElementById('pendingPreview').srcdoc = d.html;
+      } catch {}
+    }
+
+    ['p-subject', 'p-headline', 'p-message'].forEach(id => {
+      document.getElementById(id).addEventListener('input', () => {
+        pendingDrafts[pendingType] = readPendingFields();
+        clearTimeout(previewTimer);
+        previewTimer = setTimeout(refreshPendingPreview, 300);
+      });
+    });
+
+    function renderPendingTable() {
+      const tbody = document.getElementById('pendingTbody');
+      const countEl = document.getElementById('pendingCount');
+      const parties = pendingData.parties || [];
+      document.getElementById('pendingClosedWarn').style.display = pendingData.rsvpOpen ? 'none' : 'block';
+
+      if (!parties.length) {
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--admin-muted);padding:1.5rem;">Every group has RSVPed — nobody to email.</td></tr>';
+        countEl.innerHTML = '';
+        updateSendButton(0);
+        return;
+      }
+
+      const excl = PENDING_EXCL[pendingType], sentF = PENDING_SENT[pendingType];
+      const willGet  = parties.filter(p => p.hasValidEmail && !p[excl]).length;
+      const excluded = parties.filter(p => p.hasValidEmail && p[excl]).length;
+      const noEmail  = parties.filter(p => !p.hasValidEmail).length;
+      countEl.innerHTML = `<strong>${parties.length}</strong> ${parties.length === 1 ? 'group hasn\'t' : 'groups haven\'t'} RSVPed &mdash;
+        <strong>${willGet}</strong> will get this email, ${excluded} excluded, ${noEmail} with no email address.`;
+
+      tbody.innerHTML = parties.map(p => {
+        let status, rowClass = '';
+        if (!p.hasValidEmail) {
+          status = p.email ? '<span class="pill pill-warn">Email looks wrong</span>' : '<span class="pill pill-no">No email</span>';
+          rowClass = 'pending-row-noemail';
+        } else if (p[excl]) {
+          status = '<span class="pill pill-no">Excluded</span>'; rowClass = 'pending-row-excluded';
+        } else {
+          status = '<span class="pill pill-yes">Will receive</span>';
+        }
+        const box = p.hasValidEmail
+          ? `<input type="checkbox" class="pending-include" data-party="${escHtml(p.id)}" ${p[excl] ? '' : 'checked'} aria-label="Include ${escHtml(p.name)}">`
+          : '';
+        return `<tr class="${rowClass}">
+          <td>${box}</td>
+          <td>${escHtml(p.name)}</td>
+          <td class="email-cell" style="font-size:0.82rem;">${p.email ? escHtml(p.email) : '<a href="/admin/guestlist">Add on Guest List</a>'}</td>
+          <td style="font-size:0.82rem;color:var(--admin-muted);">${fmtShort(p[sentF])}</td>
+          <td>${status}</td>
+        </tr>`;
+      }).join('');
+
+      tbody.querySelectorAll('.pending-include').forEach(cb => {
+        cb.addEventListener('change', async () => {
+          const partyId = cb.dataset.party;
+          const excluded = !cb.checked;
+          cb.disabled = true;
+          try {
+            const res = await fetch('/api/admin/email/pending/exclude', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ partyId, type: pendingType, excluded })
+            });
+            if (!res.ok) throw new Error();
+            const party = pendingData.parties.find(x => x.id === partyId);
+            if (party) party[PENDING_EXCL[pendingType]] = excluded;
+            renderPendingTable();
+          } catch {
+            cb.checked = !cb.checked; cb.disabled = false;
+            showError('Could not save that change — please try again.');
+          }
+        });
+      });
+      updateSendButton(willGet);
+    }
+
+    function updateSendButton(n) {
+      const btn = document.getElementById('pendingSendBtn');
+      btn.disabled = n === 0;
+      btn.textContent = n === 0 ? `Send ${PENDING_LABEL[pendingType]} (nobody to send to)`
+                                : `Send ${PENDING_LABEL[pendingType]} to ${n} ${n === 1 ? 'group' : 'groups'}`;
+    }
+
+    async function loadPending() {
+      try {
+        const res = await fetch('/api/admin/email/pending');
+        pendingData = await res.json();
+        if (!res.ok) throw new Error();
+        fillPendingFields();
+        renderPendingTable();
+      } catch {
+        document.getElementById('pendingTbody').innerHTML = '<tr><td colspan="5" style="color:var(--admin-muted);text-align:center;padding:1.5rem;">Failed to load groups.</td></tr>';
+      }
+    }
+
+    document.querySelectorAll('#pendingTabs .tmpl-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('#pendingTabs .tmpl-tab').forEach(t => t.classList.remove('active'));
+        tab.classList.add('active');
+        pendingType = tab.dataset.ptype;
+        fillPendingFields();
+        renderPendingTable();
+      });
+    });
+
+    document.getElementById('pendingSaveBtn').addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/admin/email/pending/templates', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: pendingType, ...readPendingFields() })
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error);
+        pendingData.templates[pendingType] = d.template;
+        delete pendingDrafts[pendingType];
+        fillPendingFields();
+        showSuccess('Wording saved.');
+      } catch (err) {
+        showError('Failed to save wording.');
+      }
+    });
+
+    document.getElementById('pendingTestBtn').addEventListener('click', async () => {
+      if (pendingDrafts[pendingType]) { showError('Save the wording first — the test uses the saved version.'); return; }
+      const to = document.getElementById('p-testTo').value.trim();
+      const btn = document.getElementById('pendingTestBtn');
+      btn.disabled = true; btn.textContent = 'Sending…';
+      try {
+        const res = await fetch('/api/admin/email/pending/test', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: pendingType, to })
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error);
+        showSuccess(`Test email sent to ${to}.`);
+      } catch (err) {
+        showError(err.message || 'Test email failed.');
+      } finally {
+        btn.disabled = false; btn.textContent = 'Send Test';
+      }
+    });
+
+    document.getElementById('pendingSendBtn').addEventListener('click', async () => {
+      if (pendingDrafts[pendingType]) { showError('Save the wording first — emails use the saved version.'); return; }
+      const n = (pendingData.parties || []).filter(p => p.hasValidEmail && !p[PENDING_EXCL[pendingType]]).length;
+      if (!n) return;
+      const ok = confirm(`Send the ${PENDING_LABEL[pendingType]} to ${n} ${n === 1 ? 'group' : 'groups'} who haven't RSVPed?\n\nThis cannot be undone.`);
+      if (!ok) return;
+
+      const btn = document.getElementById('pendingSendBtn');
+      const resultEl = document.getElementById('pendingResult');
+      btn.disabled = true; btn.textContent = `Sending… (about ${Math.ceil(n * 0.8)} seconds)`;
+      resultEl.style.display = 'none';
+      try {
+        const res = await fetch('/api/admin/email/pending/send', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: pendingType })
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || 'Unknown error');
+        resultEl.style.display = 'block';
+        resultEl.innerHTML = `<strong style="color:#3D6B4D;">Done!</strong> Sent to <strong>${d.sent}</strong>
+          ${d.sent === 1 ? 'group' : 'groups'}${d.skipped ? `, skipped <strong>${d.skipped}</strong> (RSVPed or changed during sending)` : ''},
+          <strong>${d.failed}</strong> failed.` +
+          (d.failures && d.failures.length ? '<br><span style="color:#c33;font-size:0.85rem;">Failed: ' +
+            d.failures.map(f => escHtml(f.party)).join(', ') + '</span>' : '');
+        showSuccess(`Emails sent: ${d.sent} sent, ${d.failed} failed.`);
+      } catch (err) {
+        showError('Failed to send emails: ' + err.message);
+      } finally {
+        await loadPending();
+      }
+    });
+
     // ── Init ───────────────────────────────────────────────────────────────────
     loadEmailDetails();
     loadTemplates();
     loadRecipients();
+    loadPending();
   </script>
 
 </body>

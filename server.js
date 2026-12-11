@@ -1303,6 +1303,233 @@ app.post('/api/admin/email/details', requireAdminAuth, (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// API — Admin: Emails to parties that have NOT RSVPed yet
+// ---------------------------------------------------------------------------
+// Two kinds, both only ever sent to parties with no RSVP submitted and an email on file:
+//   rsvpReminder — "please RSVP" nudge
+//   noResponse   — "we're taking this as a no; if that's a mistake, update your RSVP"
+// The send loop re-reads db.json before every email so an RSVP that arrives mid-send is
+// skipped and never overwritten (only a per-party "last sent" timestamp is written back).
+const PENDING_EMAIL_DEFAULTS = {
+  rsvpReminder: {
+    subject:  "A friendly reminder to RSVP — Jack & Maja's Wedding",
+    headline: "We'd love to hear from you!",
+    message:  "We haven't received your RSVP yet and would love to know if you can join us in Canmore. Please take a moment to RSVP on our wedding website — it only takes a minute.",
+    button:   'RSVP on Our Website'
+  },
+  noResponse: {
+    subject:  "We'll miss you — Jack & Maja's Wedding",
+    headline: 'Thank you for letting us know.',
+    message:  "Thank you for RSVPing no — we're sorry you can't make it and we'll miss you on the day. If this is a mistake, please go on our wedding website and update your RSVP information.",
+    button:   'Update My RSVP'
+  }
+};
+const PENDING_EMAIL_TYPES = Object.keys(PENDING_EMAIL_DEFAULTS);
+const PENDING_SENT_FIELD  = { rsvpReminder: 'rsvpReminderSentAt', noResponse: 'noResponseSentAt' };
+const PENDING_EXCLUDE_FIELD = { rsvpReminder: 'excludeRsvpReminder', noResponse: 'excludeNoResponse' };
+
+function isValidEmail(s) {
+  return /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(String(s || '').trim());
+}
+
+function getPendingTemplate(db, type) {
+  const saved = (db.emailTemplates || {})[type] || {};
+  const def   = PENDING_EMAIL_DEFAULTS[type];
+  return {
+    subject:  saved.subject  || def.subject,
+    headline: saved.headline || def.headline,
+    message:  saved.message  || def.message,
+    button:   def.button
+  };
+}
+
+function pendingParties(db) {
+  const guests = db.guestList || [];
+  return (db.parties || [])
+    .filter(p => !p.submittedAt)
+    .map(p => ({ party: p, members: guests.filter(g => g.partyId === p.id) }))
+    .sort((a, b) => a.party.name.localeCompare(b.party.name));
+}
+
+function buildPendingEmailHtml({ partyName, memberNames, tmpl, siteUrl }) {
+  const nameItems = memberNames.map(n => `<li style="margin-bottom:4px;">${escEmail(n)}</li>`).join('');
+  const rsvpUrl = siteUrl.replace(/\/+$/, '') + '/rsvp';
+  const paragraphs = String(tmpl.message || '').split(/\n{2,}/).map(p =>
+    `<p style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#374151;line-height:1.65;margin:0 0 16px;">${escEmail(p).replace(/\n/g, '<br>')}</p>`
+  ).join('');
+  return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escEmail(tmpl.subject)}</title></head>
+<body style="margin:0;padding:0;background:#F5E6D3;font-family:Arial,Helvetica,sans-serif;">
+<table width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#F5E6D3;">
+  <tr><td align="center" style="padding:40px 16px;">
+    <table width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;">
+      <tr>
+        <td style="background:#3D6B4D;text-align:center;padding:36px 40px 24px;">
+          <div style="font-family:Georgia,serif;font-style:italic;font-size:38px;color:#F5E6D3;line-height:1.1;">J &amp; M</div>
+          <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#A9BEDD;text-transform:uppercase;letter-spacing:0.15em;margin-top:8px;">Jack &amp; Maja's Wedding</div>
+        </td>
+      </tr>
+      <tr><td style="background:#5C1B3B;height:4px;font-size:1px;line-height:1px;">&nbsp;</td></tr>
+      <tr>
+        <td style="background:#ffffff;padding:40px;">
+          <h1 style="font-family:Georgia,serif;font-size:24px;color:#3D6B4D;margin:0 0 16px;font-weight:normal;">${escEmail(tmpl.headline)}</h1>
+          <p style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#6b7280;margin:0 0 16px;">Dear ${escEmail(partyName)},</p>
+          ${paragraphs}
+          ${nameItems ? `
+          <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="border-top:2px solid #A9BEDD;font-size:1px;line-height:1px;">&nbsp;</td></tr></table>
+          <p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#5C1B3B;text-transform:uppercase;letter-spacing:0.12em;font-weight:bold;margin:24px 0 10px;">Your Invitation Includes</p>
+          <ul style="margin:0 0 8px;padding:0 0 0 20px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1f2937;">${nameItems}</ul>` : ''}
+          <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:28px;"><tr><td align="center">
+            <a href="${escEmail(rsvpUrl)}" style="display:inline-block;background:#5C1B3B;color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:bold;text-decoration:none;padding:14px 32px;border-radius:6px;letter-spacing:0.04em;">${escEmail(tmpl.button)}</a>
+          </td></tr></table>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:28px 40px 40px;text-align:center;">
+          <p style="font-family:Georgia,serif;font-style:italic;font-size:16px;color:#3D6B4D;margin:0 0 8px;">With love, Jack &amp; Maja</p>
+          <p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#9ca3af;margin:0;">August 29, 2027 &middot; Canmore, Alberta</p>
+        </td>
+      </tr>
+    </table>
+  </td></tr>
+</table>
+</body>
+</html>`;
+}
+
+function memberNamesFor(members) {
+  const names = [];
+  members.forEach(m => {
+    names.push(m.name);
+    if (m.plusOneAllowed) names.push(m.plusOneName ? m.plusOneName : `Plus one for ${m.name}`);
+  });
+  return names;
+}
+
+app.get('/api/admin/email/pending', requireAdminAuth, (_req, res) => {
+  const db = getDb();
+  const parties = pendingParties(db).map(({ party, members }) => ({
+    id:     party.id,
+    name:   party.name,
+    email:  party.email || '',
+    hasValidEmail: isValidEmail(party.email),
+    guests: members.length + members.filter(m => m.plusOneAllowed).length,
+    rsvpReminderSentAt: party.rsvpReminderSentAt || null,
+    noResponseSentAt:   party.noResponseSentAt   || null,
+    excludeRsvpReminder: party.excludeRsvpReminder === true,
+    excludeNoResponse:   party.excludeNoResponse   === true
+  }));
+  const templates = {};
+  PENDING_EMAIL_TYPES.forEach(t => { templates[t] = getPendingTemplate(db, t); });
+  res.json({ parties, templates, rsvpOpen: db.settings.rsvp_open === true });
+});
+
+// Exclude / include a party from one of the two pending emails (only touches that one flag)
+app.post('/api/admin/email/pending/exclude', requireAdminAuth, (req, res) => {
+  const { partyId, type, excluded } = req.body || {};
+  if (!PENDING_EMAIL_TYPES.includes(type)) return res.status(400).json({ error: 'Unknown email type' });
+  const db    = getDb();
+  const party = (db.parties || []).find(p => p.id === partyId);
+  if (!party) return res.status(404).json({ error: 'Party not found' });
+  party[PENDING_EXCLUDE_FIELD[type]] = excluded === true;
+  writeDb(db);
+  res.json({ success: true, excluded: party[PENDING_EXCLUDE_FIELD[type]] });
+});
+
+app.post('/api/admin/email/pending/templates', requireAdminAuth, (req, res) => {
+  const { type, subject, headline, message } = req.body || {};
+  if (!PENDING_EMAIL_TYPES.includes(type)) return res.status(400).json({ error: 'Unknown email type' });
+  const db = getDb();
+  if (!db.emailTemplates) db.emailTemplates = {};
+  db.emailTemplates[type] = {
+    subject:  String(subject  || '').trim(),
+    headline: String(headline || '').trim(),
+    message:  String(message  || '').trim()
+  };
+  writeDb(db);
+  res.json({ success: true, template: getPendingTemplate(db, type) });
+});
+
+app.post('/api/admin/email/pending/preview', requireAdminAuth, (req, res) => {
+  const { type, subject, headline, message } = req.body || {};
+  if (!PENDING_EMAIL_TYPES.includes(type)) return res.status(400).json({ error: 'Unknown email type' });
+  const def  = PENDING_EMAIL_DEFAULTS[type];
+  const tmpl = {
+    subject:  String(subject  || '').trim() || def.subject,
+    headline: String(headline || '').trim() || def.headline,
+    message:  String(message  || '').trim() || def.message,
+    button:   def.button
+  };
+  const siteUrl = process.env.SITE_URL || 'https://www.majaandjack.ca';
+  res.json({ html: buildPendingEmailHtml({ partyName: 'The Smith Family', memberNames: ['Jane Smith', 'John Smith'], tmpl, siteUrl }) });
+});
+
+app.post('/api/admin/email/pending/test', requireAdminAuth, async (req, res) => {
+  const { type, to } = req.body || {};
+  if (!PENDING_EMAIL_TYPES.includes(type)) return res.status(400).json({ error: 'Unknown email type' });
+  if (!isValidEmail(to)) return res.status(400).json({ error: 'Enter a valid email address for the test.' });
+  const db   = getDb();
+  const tmpl = getPendingTemplate(db, type);
+  const siteUrl = process.env.SITE_URL || 'https://www.majaandjack.ca';
+  try {
+    const result = await resend.emails.send({
+      from: 'Jack & Maja <noreply@majaandjack.ca>',
+      to:   String(to).trim(),
+      subject: '[TEST] ' + tmpl.subject,
+      html: buildPendingEmailHtml({ partyName: 'The Smith Family', memberNames: ['Jane Smith', 'John Smith'], tmpl, siteUrl })
+    });
+    if (result && result.error) throw new Error(result.error.message || 'Send failed');
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: 'Test email failed: ' + err.message });
+  }
+});
+
+app.post('/api/admin/email/pending/send', requireAdminAuth, async (req, res) => {
+  const { type } = req.body || {};
+  if (!PENDING_EMAIL_TYPES.includes(type)) return res.status(400).json({ error: 'Unknown email type' });
+  const siteUrl = process.env.SITE_URL || 'https://www.majaandjack.ca';
+  const sentField = PENDING_SENT_FIELD[type];
+  const exclField = PENDING_EXCLUDE_FIELD[type];
+
+  // Snapshot of who to email right now; each one is re-checked just before sending
+  const targets = pendingParties(getDb())
+    .filter(({ party }) => isValidEmail(party.email) && party[exclField] !== true)
+    .map(({ party }) => party.id);
+
+  let sent = 0, failed = 0, skipped = 0;
+  const failures = [];
+  for (const partyId of targets) {
+    const db    = getDb();                                   // fresh read every time
+    const party = (db.parties || []).find(p => p.id === partyId);
+    if (!party || party.submittedAt || !isValidEmail(party.email) || party[exclField] === true) { skipped++; continue; }
+    const members = (db.guestList || []).filter(g => g.partyId === partyId);
+    const tmpl    = getPendingTemplate(db, type);
+    try {
+      const result = await resend.emails.send({
+        from:    'Jack & Maja <noreply@majaandjack.ca>',
+        to:      party.email,
+        subject: tmpl.subject,
+        html:    buildPendingEmailHtml({ partyName: party.name, memberNames: memberNamesFor(members), tmpl, siteUrl })
+      });
+      if (result && result.error) throw new Error(result.error.message || 'Send failed');
+      sent++;
+      // Re-read again before writing so nothing that changed during the send is lost
+      const db2 = getDb();
+      const p2  = (db2.parties || []).find(p => p.id === partyId);
+      if (p2) { p2[sentField] = new Date().toISOString(); writeDb(db2); }
+    } catch (err) {
+      failed++;
+      failures.push({ party: party.name, error: err.message });
+      console.error(`Pending email (${type}) failed for ${party.name}:`, err.message);
+    }
+    await new Promise(r => setTimeout(r, 600));             // stay under Resend's rate limit
+  }
+  res.json({ sent, skipped, failed, failures });
+});
+
+// ---------------------------------------------------------------------------
 // API — Admin: Photo management
 // ---------------------------------------------------------------------------
 
@@ -1783,7 +2010,8 @@ app.post('/api/rsvp/party/:partyId', (req, res) => {
   party.message     = (message  || '').trim();
   party.songUri     = (songUri  || '').trim();
   party.songName    = (songName || '').trim();
-  party.email       = (email    || '').trim();
+  // Keep an email the admin added for this party if the guest leaves the box blank
+  party.email       = (email    || '').trim() || party.email || '';
   party.phone       = (phone    || '').trim();
   writeDb(db);
   res.json({ success: true });
@@ -1978,6 +2206,10 @@ app.put('/api/admin/guestlist/party/:partyId', requireAdminAuth, (req, res) => {
   if (!party) return res.status(404).json({ error: 'Party not found' });
 
   const { email, phone, dietary, message, songUri, songName, events, submittedAt, submittedBy } = req.body;
+  if (email !== undefined) {
+    const cleanEmail = String(email).trim();
+    if (cleanEmail && !isValidEmail(cleanEmail)) return res.status(400).json({ error: 'That email address doesn\'t look right.' });
+  }
   if (email       !== undefined) party.email       = String(email).trim();
   if (phone       !== undefined) party.phone       = String(phone).trim();
   if (dietary     !== undefined) party.dietary     = String(dietary).trim();

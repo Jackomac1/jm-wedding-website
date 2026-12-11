@@ -623,8 +623,9 @@ function initGuestSearch() {
 
     if (alreadyNotice) alreadyNotice.style.display = alreadySubmitted ? 'block' : 'none';
 
-    // Restore saved values if already submitted
-    if (alreadySubmitted && party.email) {
+    // Restore saved values if already submitted (email is also prefilled when the
+    // couple added one for a party that hasn't replied yet)
+    if (party.email) {
       const emailEl = document.getElementById('partyEmail');
       if (emailEl) emailEl.value = party.email;
     }

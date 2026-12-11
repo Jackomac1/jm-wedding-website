@@ -32,6 +32,11 @@
     }
     .party-name { font-size:0.95rem; font-weight:700; color:var(--admin-text); flex:1; }
     .party-submitted { font-size:0.72rem; color:var(--admin-accent); font-weight:600; }
+    .party-email { font-size:0.78rem; color:var(--admin-muted); word-break:break-all; }
+    .party-email-missing { font-size:0.75rem; color:var(--admin-muted); font-style:italic; }
+    .party-awaiting { font-size:0.72rem; color:#b7791f; font-weight:600; }
+    .gl-filter { display:flex; align-items:center; gap:0.45rem; font-size:0.8rem; color:var(--admin-muted); cursor:pointer; }
+    .gl-filter input { accent-color:var(--admin-accent); }
     .party-actions { display:flex; gap:0.4rem; }
 
     /* ── Member rows ── */
@@ -80,7 +85,7 @@
     }
     .modal-overlay.open { display:flex; }
     .modal-box {
-      background:var(--admin-card); border-radius:var(--radius-md); padding:1.75rem;
+      background:var(--admin-card, #ffffff); border-radius:var(--radius-md); padding:1.75rem;
       width:100%; max-width:520px; max-height:90vh; overflow-y:auto;
       box-shadow:0 8px 32px rgba(0,0,0,0.2);
     }
@@ -225,7 +230,10 @@
       <!-- Guest list grouped by party -->
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.75rem;">
         <h3 style="font-size:0.85rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--admin-muted);margin:0;">Guest List</h3>
-        <span id="partyCount" style="font-size:0.8rem;color:var(--admin-muted);"></span>
+        <div style="display:flex;align-items:center;gap:1rem;flex-wrap:wrap;">
+          <label class="gl-filter"><input type="checkbox" id="pendingOnlyFilter"> Only show groups that haven't RSVPed</label>
+          <span id="partyCount" style="font-size:0.8rem;color:var(--admin-muted);"></span>
+        </div>
       </div>
       <div id="partyList">
         <div class="empty-party-list">Loading…</div>
@@ -270,6 +278,28 @@
       <div class="modal-actions">
         <button type="submit" class="btn btn-primary">Save</button>
         <button type="button" class="btn btn-secondary" id="guestCancelBtn">Cancel</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Party Email Modal -->
+<div class="modal-overlay" id="emailModal" role="dialog" aria-modal="true" aria-labelledby="emailModalTitle">
+  <div class="modal-box">
+    <h2 class="modal-title" id="emailModalTitle">Group Email</h2>
+    <form id="emailForm" novalidate>
+      <input type="hidden" id="emailPartyId">
+      <div class="form-field">
+        <label for="emailInput">Email address</label>
+        <input type="email" id="emailInput" placeholder="e.g. jane.smith@gmail.com" autocomplete="off">
+      </div>
+      <p style="font-size:0.78rem;color:var(--admin-muted);margin:0.6rem 0 0;">
+        Used for the "Reminder to RSVP" and "No response" emails. It's also filled in for them on the RSVP form,
+        and if they type a different email when they RSVP, theirs replaces this one. Saving this doesn't email anyone.
+      </p>
+      <div class="modal-actions">
+        <button type="submit" class="btn btn-primary">Save Email</button>
+        <button type="button" class="btn btn-secondary" id="emailCancelBtn">Cancel</button>
       </div>
     </form>
   </div>
@@ -377,14 +407,29 @@
 
   function renderParties() {
     const wrap = document.getElementById('partyList');
-    document.getElementById('partyCount').textContent = parties.length ? `${parties.length} ${parties.length === 1 ? 'party' : 'parties'}` : '';
+    const pendingOnly = document.getElementById('pendingOnlyFilter').checked;
+    const shown = pendingOnly ? parties.filter(p => !p.submittedAt) : parties;
+    const waiting = parties.filter(p => !p.submittedAt);
+    const waitingNoEmail = waiting.filter(p => !p.email).length;
+    document.getElementById('partyCount').textContent = parties.length
+      ? `${parties.length} ${parties.length === 1 ? 'party' : 'parties'} · ${waiting.length} not RSVPed (${waitingNoEmail} without email)` : '';
     if (!parties.length) {
       wrap.innerHTML = '<div class="empty-party-list">No guests yet. Import a CSV or add guests manually.</div>';
       return;
     }
-    wrap.innerHTML = parties.map(party => {
+    if (!shown.length) {
+      wrap.innerHTML = '<div class="empty-party-list">Every group has RSVPed.</div>';
+      return;
+    }
+    wrap.innerHTML = shown.map(party => {
       const submitted = party.submittedAt
-        ? `<span class="party-submitted">RSVPd ${fmtDate(party.submittedAt)}</span>` : '';
+        ? `<span class="party-submitted">RSVPd ${fmtDate(party.submittedAt)}</span>`
+        : `<span class="party-awaiting">Not RSVPed</span>`;
+      const emailInfo = party.email
+        ? `<span class="party-email">${esc(party.email)}</span>`
+        : (party.submittedAt ? '' : '<span class="party-email-missing">No email</span>');
+      const emailBtn = party.submittedAt ? '' :
+        `<button class="btn btn-secondary btn-sm" onclick="openEmailModal('${esc(party.id)}')">${party.email ? 'Edit Email' : '+ Add Email'}</button>`;
       const members = (party.members || []).map((m, i) => {
         const plusRow = m.plusOneAllowed ? `
           <div class="member-row plus-one-row">
@@ -413,8 +458,10 @@
       <div class="party-group" id="party-${esc(party.id)}">
         <div class="party-header">
           <div class="party-name">${esc(party.name)}</div>
+          ${emailInfo}
           ${submitted}
           <div class="party-actions">
+            ${emailBtn}
             <button class="btn btn-secondary btn-sm" onclick="openAddToParty('${esc(party.id)}','${esc(party.name)}')">+ Add Member</button>
             <button class="btn btn-sm" style="background:transparent;border:1px solid #e53;color:#e53;" onclick="removeParty('${esc(party.id)}','${esc(party.name)}')">Delete Party</button>
           </div>
@@ -574,6 +621,42 @@
     showSuccess('Party deleted.');
     await load();
   }
+
+  // ── Party email modal ──
+  document.getElementById('pendingOnlyFilter').addEventListener('change', renderParties);
+
+  function openEmailModal(partyId) {
+    const party = parties.find(p => p.id === partyId);
+    if (!party) return;
+    document.getElementById('emailPartyId').value = partyId;
+    document.getElementById('emailModalTitle').textContent = `Email for ${party.name}`;
+    document.getElementById('emailInput').value = party.email || '';
+    document.getElementById('emailModal').classList.add('open');
+    document.getElementById('emailInput').focus();
+  }
+  function closeEmailModal() {
+    document.getElementById('emailModal').classList.remove('open');
+  }
+  document.getElementById('emailCancelBtn').addEventListener('click', closeEmailModal);
+  document.getElementById('emailModal').addEventListener('click', e => { if (e.target === document.getElementById('emailModal')) closeEmailModal(); });
+
+  document.getElementById('emailForm').addEventListener('submit', async e => {
+    e.preventDefault(); showError('');
+    const partyId = document.getElementById('emailPartyId').value;
+    const email   = document.getElementById('emailInput').value.trim();
+    if (email && !/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(email)) {
+      showError("That email address doesn't look right."); closeEmailModal(); return;
+    }
+    // Only the email is sent; the party's RSVP fields are left untouched
+    const r = await fetch(`/api/admin/guestlist/party/${encodeURIComponent(partyId)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email })
+    });
+    const d = await r.json().catch(() => ({}));
+    closeEmailModal();
+    if (!r.ok) { showError(d.error || 'Saving the email failed.'); return; }
+    showSuccess(email ? 'Email saved.' : 'Email removed.');
+    await load();
+  });
 
   // ── Override modal ──
   let overrideGuestPlusOne = false;
