@@ -123,12 +123,13 @@ JM_Wedding_Website/
 | POST | `/api/admin/email/pending/templates` | admin | Save subject/headline/message for `rsvpReminder` or `noResponse` (stored in `db.emailTemplates`) |
 | POST | `/api/admin/email/pending/exclude` | admin | `{partyId, type, excluded}` — sets `party.excludeRsvpReminder` / `party.excludeNoResponse` |
 | POST | `/api/admin/email/pending/preview` | admin | Rendered HTML for the editor preview (sample party) |
-| POST | `/api/admin/email/pending/test` | admin | Send one `[TEST]` copy to a given address |
+| POST | `/api/admin/email/pending/test` | admin | Send one `[TEST]` copy (sample party) — always to majaandjack@gmail.com (`TEST_EMAIL_TO`) |
 | POST | `/api/admin/email/pending/send` | admin | Send to every party with no RSVP, a valid email and not excluded. Sequential (~0.6s apart for Resend limits); re-reads db.json before each email so a party that RSVPs mid-send is skipped, and writes only `party.rsvpReminderSentAt` / `party.noResponseSentAt` back |
-
+| POST | `/api/admin/email/test` | admin | `{type}` (attending / declined / reminder) — one `[TEST]` copy with a sample party, always to majaandjack@gmail.com |
+| POST | `/api/admin/guestlist/emails/bulk` | admin | `{text, dryRun}` — one line per party, name, then a tab or pipe, then `email1, email2`; sets `party.email` only on parties with no RSVP; returns updated / alreadyRsvped / notFound / invalid |
 | GET/POST | `/api/admin/email/details` | admin | `db.emailDetails` — ceremony/cocktail/reception times+venues+addresses and dress code shown in the attending/reminder email's "Wedding Details" block |
 
-**Non-responder emails (added 2026-12-11):** Admin can add an email to a party that hasn't RSVPed (Guest List → + Add Email, via the silent PUT above). The RSVP form prefills it, and `POST /api/rsvp/party/:partyId` keeps the stored email if the guest leaves the box blank (a typed email still replaces it).
+**Non-responder emails (added 2026-12-11):** Admin can add an email to a party that hasn't RSVPed (Guest List → + Add Email, via the silent PUT above). The RSVP form prefills it, and `POST /api/rsvp/party/:partyId` keeps the stored email if the guest leaves the box blank (a typed email still replaces it). `party.email` may hold several comma-separated addresses (`emailList()` / `isValidEmailList()` in server.js) so everyone in a group gets the email; every send to a party (confirmation, reminder blast, non-responder emails) goes to all of them. The RSVP form's email box has `multiple` so a prefilled list still submits.
 
 ## Colour Palette
 

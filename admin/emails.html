@@ -385,14 +385,8 @@
               </p>
               <button class="btn btn-primary btn-sm" id="pendingSaveBtn">Save Wording</button>
 
-              <div class="pending-test">
-                <div class="tmpl-field">
-                  <label for="p-testTo">Send a test to</label>
-                  <input type="email" id="p-testTo" value="majaandjack@gmail.com">
-                </div>
-                <button class="btn btn-secondary btn-sm" id="pendingTestBtn">Send Test</button>
-              </div>
-              <p style="font-size:0.75rem;color:var(--admin-muted);margin:0.4rem 0 0;">The test uses the saved wording and goes only to the address above.</p>
+              <button class="btn btn-secondary btn-sm" id="pendingTestBtn" style="margin-left:0.5rem;">Send Test to majaandjack@gmail.com</button>
+              <p style="font-size:0.75rem;color:var(--admin-muted);margin:0.5rem 0 0;">The test uses the saved wording and a sample group, and goes only to majaandjack@gmail.com.</p>
             </div>
             <div>
               <label style="font-size:0.75rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--admin-muted);display:block;margin-bottom:0.3rem;">Preview</label>
@@ -499,6 +493,7 @@
               <textarea id="msg-attending" rows="4" placeholder="Personal message shown after the greeting…"></textarea>
             </div>
             <button class="btn btn-primary btn-sm" onclick="saveTemplate('attending')">Save Attending Template</button>
+            <button class="btn btn-secondary btn-sm" style="margin-left:0.5rem;" onclick="sendTemplateTest('attending', this)">Send Test to majaandjack@gmail.com</button>
           </div>
 
           <div class="tmpl-panel" id="tmpl-declined">
@@ -511,6 +506,7 @@
               <textarea id="msg-declined" rows="4" placeholder="Personal message shown after the greeting…"></textarea>
             </div>
             <button class="btn btn-primary btn-sm" onclick="saveTemplate('declined')">Save Declined Template</button>
+            <button class="btn btn-secondary btn-sm" style="margin-left:0.5rem;" onclick="sendTemplateTest('declined', this)">Send Test to majaandjack@gmail.com</button>
           </div>
 
           <div class="tmpl-panel" id="tmpl-reminder">
@@ -523,6 +519,7 @@
               <textarea id="msg-reminder" rows="4" placeholder="Personal message shown after the greeting…"></textarea>
             </div>
             <button class="btn btn-primary btn-sm" onclick="saveTemplate('reminder')">Save Reminder Template</button>
+            <button class="btn btn-secondary btn-sm" style="margin-left:0.5rem;" onclick="sendTemplateTest('reminder', this)">Send Test to majaandjack@gmail.com</button>
           </div>
         </div>
 
@@ -809,6 +806,23 @@
       }
     }
 
+    async function sendTemplateTest(key, btn) {
+      const label = btn.textContent;
+      btn.disabled = true; btn.textContent = 'Sending…';
+      try {
+        const res = await fetch('/api/admin/email/test', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: key })
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error);
+        showSuccess(`Test email sent to ${d.to} (uses the saved wording).`);
+      } catch (err) {
+        showError(err.message || 'Test email failed.');
+      } finally {
+        btn.disabled = false; btn.textContent = label;
+      }
+    }
+
     // ── Load recipients ────────────────────────────────────────────────────────
     async function loadRecipients() {
       try {
@@ -1044,21 +1058,20 @@
 
     document.getElementById('pendingTestBtn').addEventListener('click', async () => {
       if (pendingDrafts[pendingType]) { showError('Save the wording first — the test uses the saved version.'); return; }
-      const to = document.getElementById('p-testTo').value.trim();
       const btn = document.getElementById('pendingTestBtn');
       btn.disabled = true; btn.textContent = 'Sending…';
       try {
         const res = await fetch('/api/admin/email/pending/test', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ type: pendingType, to })
+          body: JSON.stringify({ type: pendingType })
         });
         const d = await res.json();
         if (!res.ok) throw new Error(d.error);
-        showSuccess(`Test email sent to ${to}.`);
+        showSuccess(`Test email sent to ${d.to}.`);
       } catch (err) {
         showError(err.message || 'Test email failed.');
       } finally {
-        btn.disabled = false; btn.textContent = 'Send Test';
+        btn.disabled = false; btn.textContent = 'Send Test to majaandjack@gmail.com';
       }
     });
 

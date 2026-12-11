@@ -1254,7 +1254,7 @@ app.post('/api/admin/email/blast', requireAdminAuth, async (req, res) => {
 
     await resend.emails.send({
       from: 'Jack & Maja <noreply@majaandjack.ca>',
-      to: party.email,
+      to: emailList(party.email),
       subject: reminderTmpl.subject || "We can't wait to see you there! — Jack & Maja's Wedding",
       html: buildRsvpEmailHtml({ partyName: party.name, members, events: eventLabels, dietary: party.dietary, siteUrl, isReminder: true, customMessage: reminderTmpl.message || '', emailDetails: db.emailDetails || {} })
     });
@@ -1330,6 +1330,19 @@ const PENDING_EXCLUDE_FIELD = { rsvpReminder: 'excludeRsvpReminder', noResponse:
 
 function isValidEmail(s) {
   return /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(String(s || '').trim());
+}
+
+// A party's email field can hold several addresses ("a@x.com, b@y.com") so everyone in the
+// group gets the email. These split / check / tidy that list.
+function emailList(s) {
+  return String(s || '').split(/[\s,;]+/).map(e => e.trim()).filter(Boolean);
+}
+function isValidEmailList(s) {
+  const list = emailList(s);
+  return list.length > 0 && list.every(isValidEmail);
+}
+function tidyEmailList(s) {
+  return [...new Set(emailList(s).map(e => e))].join(', ');
 }
 
 function getPendingTemplate(db, type) {
@@ -1413,7 +1426,7 @@ app.get('/api/admin/email/pending', requireAdminAuth, (_req, res) => {
     id:     party.id,
     name:   party.name,
     email:  party.email || '',
-    hasValidEmail: isValidEmail(party.email),
+    hasValidEmail: isValidEmailList(party.email),
     guests: members.length + members.filter(m => m.plusOneAllowed).length,
     rsvpReminderSentAt: party.rsvpReminderSentAt || null,
     noResponseSentAt:   party.noResponseSentAt   || null,
@@ -1465,10 +1478,13 @@ app.post('/api/admin/email/pending/preview', requireAdminAuth, (req, res) => {
   res.json({ html: buildPendingEmailHtml({ partyName: 'The Smith Family', memberNames: ['Jane Smith', 'John Smith'], tmpl, siteUrl }) });
 });
 
+// Test sends always go to the couple's own inbox, never to a guest
+const TEST_EMAIL_TO = 'majaandjack@gmail.com';
+
 app.post('/api/admin/email/pending/test', requireAdminAuth, async (req, res) => {
-  const { type, to } = req.body || {};
+  const { type } = req.body || {};
+  const to = TEST_EMAIL_TO;
   if (!PENDING_EMAIL_TYPES.includes(type)) return res.status(400).json({ error: 'Unknown email type' });
-  if (!isValidEmail(to)) return res.status(400).json({ error: 'Enter a valid email address for the test.' });
   const db   = getDb();
   const tmpl = getPendingTemplate(db, type);
   const siteUrl = process.env.SITE_URL || 'https://www.majaandjack.ca';
@@ -1480,7 +1496,39 @@ app.post('/api/admin/email/pending/test', requireAdminAuth, async (req, res) => 
       html: buildPendingEmailHtml({ partyName: 'The Smith Family', memberNames: ['Jane Smith', 'John Smith'], tmpl, siteUrl })
     });
     if (result && result.error) throw new Error(result.error.message || 'Send failed');
-    res.json({ success: true });
+    res.json({ success: true, to });
+  } catch (err) {
+    res.status(500).json({ error: 'Test email failed: ' + err.message });
+  }
+});
+
+// Test of the existing emails (attending / declined confirmation, reminder blast) using the
+// saved wording and a made-up sample party
+app.post('/api/admin/email/test', requireAdminAuth, async (req, res) => {
+  const { type } = req.body || {};
+  if (!['attending', 'declined', 'reminder'].includes(type)) return res.status(400).json({ error: 'Unknown email type' });
+  const db = getDb();
+  const tmpl = (db.emailTemplates || {})[type] || {};
+  const siteUrl = process.env.SITE_URL || 'https://www.majaandjack.ca';
+  const going = type !== 'declined';
+  const members = [
+    { name: 'Jane Smith', status: going ? 'attending' : 'declined' },
+    { name: 'John Smith', status: going ? 'attending' : 'declined' }
+  ];
+  const fallback = { attending: "RSVP Confirmation — Jack & Maja's Wedding", declined: "RSVP Confirmation — Jack & Maja's Wedding", reminder: "We can't wait to see you there! — Jack & Maja's Wedding" }[type];
+  try {
+    const result = await resend.emails.send({
+      from: 'Jack & Maja <noreply@majaandjack.ca>',
+      to:   TEST_EMAIL_TO,
+      subject: '[TEST] ' + (tmpl.subject || fallback),
+      html: buildRsvpEmailHtml({
+        partyName: 'The Smith Family', members,
+        events: going ? ['Ceremony & Reception'] : [], dietary: going ? 'Jane: vegetarian (sample)' : '',
+        siteUrl, isReminder: type === 'reminder', customMessage: tmpl.message || '', emailDetails: db.emailDetails || {}
+      })
+    });
+    if (result && result.error) throw new Error(result.error.message || 'Send failed');
+    res.json({ success: true, to: TEST_EMAIL_TO });
   } catch (err) {
     res.status(500).json({ error: 'Test email failed: ' + err.message });
   }
@@ -1495,7 +1543,7 @@ app.post('/api/admin/email/pending/send', requireAdminAuth, async (req, res) => 
 
   // Snapshot of who to email right now; each one is re-checked just before sending
   const targets = pendingParties(getDb())
-    .filter(({ party }) => isValidEmail(party.email) && party[exclField] !== true)
+    .filter(({ party }) => isValidEmailList(party.email) && party[exclField] !== true)
     .map(({ party }) => party.id);
 
   let sent = 0, failed = 0, skipped = 0;
@@ -1503,13 +1551,13 @@ app.post('/api/admin/email/pending/send', requireAdminAuth, async (req, res) => 
   for (const partyId of targets) {
     const db    = getDb();                                   // fresh read every time
     const party = (db.parties || []).find(p => p.id === partyId);
-    if (!party || party.submittedAt || !isValidEmail(party.email) || party[exclField] === true) { skipped++; continue; }
+    if (!party || party.submittedAt || !isValidEmailList(party.email) || party[exclField] === true) { skipped++; continue; }
     const members = (db.guestList || []).filter(g => g.partyId === partyId);
     const tmpl    = getPendingTemplate(db, type);
     try {
       const result = await resend.emails.send({
         from:    'Jack & Maja <noreply@majaandjack.ca>',
-        to:      party.email,
+        to:      emailList(party.email),
         subject: tmpl.subject,
         html:    buildPendingEmailHtml({ partyName: party.name, memberNames: memberNamesFor(members), tmpl, siteUrl })
       });
@@ -2052,7 +2100,7 @@ app.post('/api/rsvp/party/:partyId', (req, res) => {
       const tmpl = someAttending ? (templates.attending || {}) : (templates.declined || {});
       resend.emails.send({
         from: 'Jack & Maja <noreply@majaandjack.ca>',
-        to: party.email,
+        to: emailList(party.email),
         subject: tmpl.subject || "RSVP Confirmation — Jack & Maja's Wedding",
         html: buildRsvpEmailHtml({ partyName: party.name, members, events: eventLabels, dietary: party.dietary, siteUrl, isReminder: false, customMessage: tmpl.message || '', emailDetails: db.emailDetails || {} })
       }).catch(err => console.error('RSVP confirmation email failed:', err.message));
@@ -2208,9 +2256,9 @@ app.put('/api/admin/guestlist/party/:partyId', requireAdminAuth, (req, res) => {
   const { email, phone, dietary, message, songUri, songName, events, submittedAt, submittedBy } = req.body;
   if (email !== undefined) {
     const cleanEmail = String(email).trim();
-    if (cleanEmail && !isValidEmail(cleanEmail)) return res.status(400).json({ error: 'That email address doesn\'t look right.' });
+    if (cleanEmail && !isValidEmailList(cleanEmail)) return res.status(400).json({ error: 'That email address doesn\'t look right.' });
   }
-  if (email       !== undefined) party.email       = String(email).trim();
+  if (email       !== undefined) party.email       = tidyEmailList(email);
   if (phone       !== undefined) party.phone       = String(phone).trim();
   if (dietary     !== undefined) party.dietary     = String(dietary).trim();
   if (message     !== undefined) party.message     = String(message).trim();
@@ -2221,6 +2269,32 @@ app.put('/api/admin/guestlist/party/:partyId', requireAdminAuth, (req, res) => {
   if (submittedBy !== undefined) party.submittedBy = submittedBy;
   writeDb(db);
   res.json({ success: true, party });
+});
+
+// Bulk-add emails to groups that have NOT RSVPed. Body: { text } with one line per group:
+// "Group name<TAB or |>email1, email2". Groups that already RSVPed are never touched (their
+// email is whatever they typed themselves). Silent — sends nothing. dryRun previews only.
+app.post('/api/admin/guestlist/emails/bulk', requireAdminAuth, (req, res) => {
+  const { text, dryRun } = req.body || {};
+  const db = getDb();
+  const byName = {};
+  (db.parties || []).forEach(p => { byName[p.name.trim().toLowerCase()] = p; });
+  const result = { updated: [], alreadyRsvped: [], notFound: [], invalid: [] };
+  String(text || '').split(/\r?\n/).forEach(line => {
+    if (!line.trim()) return;
+    const m = line.match(/^(.*?)\s*(?:\t|\|)\s*(.*)$/);
+    if (!m) { result.invalid.push(line.trim()); return; }
+    const name = m[1].trim(), emails = m[2].trim();
+    const party = byName[name.toLowerCase()];
+    if (!party) { result.notFound.push(name); return; }
+    if (party.submittedAt) { result.alreadyRsvped.push(party.name); return; }
+    if (!isValidEmailList(emails)) { result.invalid.push(line.trim()); return; }
+    const tidy = tidyEmailList(emails);
+    if (!dryRun) party.email = tidy;
+    result.updated.push({ name: party.name, email: tidy });
+  });
+  if (!dryRun && result.updated.length) writeDb(db);
+  res.json({ success: true, dryRun: !!dryRun, ...result });
 });
 
 app.put('/api/admin/guestlist/guest/:id/rsvp', requireAdminAuth, (req, res) => {
